@@ -1,5 +1,65 @@
 # Prometheus architecture
 
+## Verification verdict repair (14 December 2026, third pass)
+
+The cache-key check now matches its objective. A cache that omits the changed
+component reuses the baseline entry, so `vulnerable` needs a cache HIT whose body
+matches the baseline. A separate entry means the component is keyed and gives
+`not_vulnerable`; a variant that was not served from cache gives `inconclusive`.
+The variant no longer sends `Cache-Control: no-cache`, because that header asks
+the cache to revalidate.
+
+API inventory sends one random-path soft-404 baseline. A route whose body
+matches that baseline is not a live route, and an empty undocumented set gives
+`inconclusive`. CSRF treats a 200 page that names CSRF/XSRF and a refusal word as
+a rejection. Mass assignment needs 401/403/400/409/422 for a rejection; a 5xx is
+`inconclusive`. GraphQL needs a non-empty `email` or `role` value. The WebSocket
+probe sends a valid base64 16-byte handshake key.
+
+## Verification false-positive and concurrency repair (14 December 2026)
+
+Several evaluators could return an established verdict that the observation did
+not support. IDOR now needs the victim-owner body on both cross-account
+branches; a 2xx page or a body different from the caller's own object is not
+enough. Path traversal and cache deception now treat a reflected probe value as
+`inconclusive`, because the marker came from the response echo, not from a file
+or a shared cache entry. Error disclosure needs an error status or an
+exception/framework marker before a filesystem path in a normal page counts. A
+generic password-reset 200 page needs acceptance copy before it counts as token
+acceptance. CORS, host-header and path-traversal absence now needs a completed
+response. Empty GraphQL `data` is no longer sensitive disclosure.
+
+The race pair is now dispatched with two worker threads, so both requests are
+in flight at the same time; the `ScopeAwareClient` rate limit, request budget,
+scope checks and locks still apply. Dispatch also uses the identities resolved
+by the caller instead of re-reading the environment, so a plan identity cannot
+be silently dropped.
+
+## Reflected-XSS and SQLi verification signals (14 December 2026)
+
+The `xss` plan now sends two inert requests when `verification.allow_active_xss_poc`
+is false: an `INERT_MARKER_...` text value and a harmless custom-element markup
+value (`<prometheus-inert>...</prometheus-inert>`). The evaluator reads encoding
+from the markup response. Raw angle brackets in an HTML response give
+`vulnerable` at medium confidence, because the response parses attacker markup;
+script execution is not attempted and the operator must confirm the context.
+An HTML-encoded markup response gives `not_vulnerable`. A missing reflection
+gives `inconclusive`, never `not_vulnerable`, because stored, DOM-based and
+deferred reflection cannot be excluded from one response.
+
+`sql-injection` adds a true/false condition pair to its existing baseline,
+control and quote requests. The evaluator reports `vulnerable` at medium
+confidence only when the true-condition response matches the baseline and the
+false-condition response does not. Error-based matching still gives high
+confidence. Timing-based blind injection is not implemented.
+
+The skill markdown in `skills/` is hash-pinned by the stored hypothesis
+provenance check in `investigation.py` and by the golden legacy record in
+`tests/fixtures/phase17_2_owned_legacy.sqlite3.gz`. Changing a skill file changes
+its SHA-256 and invalidates a saved hypothesis, so these procedure changes are
+documented here rather than in `skills/xss.md` and `skills/sql-injection.md`
+until an owned-fixture refresh is approved separately.
+
 Persisted actions use versioned canonicalization. Historical formats retain their original hashes. Reconciliation commits interpretations and inventory refresh atomically using nested SQLite savepoints.
 
 ## Tier 2 custom-probe review boundary (R2.5)
@@ -109,7 +169,7 @@ properties for every moved module.
 
 `crawler.py` queues bounded URLs, extracts endpoints with `extraction.py`, and writes raw bytes through `storage.py` while recording SQLite metadata. `network.py` checks DNS, host, scheme, port, path, redirects, rate, request budget, response size, content type, and stop conditions. `providers.py` holds configured search/GitHub adapters; search results are references, not in-scope assets by themselves.
 
-`analysis.py` verifies artifact hashes, selects source chunks, loads matching `skills/*.md` through `skills.py`, optionally retrieves cited RAG context, and calls `ollama.py`. It validates the model's structured response against `models.py`; a failure is recorded as a model failure, never a negative test. `evidence.py` binds claims to exact source ranges and artifact hashes. `findings.py` persists candidates and controlled lifecycle transitions. A candidate is not a verified vulnerability.
+`analysis.py` verifies artifact hashes, selects source chunks, derives target facts through `target_skills.py`, loads the selected `skills/*.md` through `skills.py`, optionally retrieves cited RAG context, and calls `ollama.py`. It validates the model's structured response against `models.py`; a failure is recorded as a model failure, never a negative test. `evidence.py` binds claims to exact source ranges and artifact hashes. `findings.py` persists candidates and controlled lifecycle transitions. A candidate is not a verified vulnerability.
 
 `autonomous.py` currently selects only source-grounded XSS candidates with a query parameter and a policy-enabled inert-marker validator. `workflow.py` proposes and executes through `policy.py` and `validators.py`; the scope-aware client remains the network boundary. `mcp_gateway.py` discovers server schemas, pins approved tool contracts, checks the active policy and records dispatch outcomes. Caido Replay was demonstrated on owned localhost; eight selected HexStrike monitoring reads were demonstrated on loopback. Broad advertised tool coverage is not implemented. `reports.py` drafts evidence-linked Markdown and JSON, checks freshness, requires operator sign-off, and exports locally. No bounty-platform submission exists.
 
@@ -234,6 +294,62 @@ request timeout is bounded. A URL outside that origin raises
 `prometheus verify run`. The CLI never auto-creates a finding: a verdict is
 advisory evidence for the existing human review path.
 
+
+## Attack planning review — 14 December 2026
+
+`AssessmentPlanner` is the single place that turns a candidate into a bounded
+validator request. The planning path was reviewed in ten steps: scope freeze,
+seed, contract selection, target construction, policy preflight, choice build,
+budget filter, proposal validation, dispatch and record/replan.
+
+`FindingAsset` now carries optional `scheme` and `port` values copied from the
+observed URL at seed and analysis time. `_target_url` uses them only when the
+frozen scope permits them; a recorded origin outside scope blocks the plan. It
+still uses the default port when the asset has no recorded port.
+
+The probe method follows the observation. A SQLi finding with
+`asset.method = "POST"` gets a POST form probe. An observed method the validator
+cannot send (PUT, PATCH, DELETE, OPTIONS for SQLi; anything but GET for the
+inert-marker XSS contract) blocks with an exact reason. This prevents a GET
+request that cannot reach the parameter from being recorded as a negative test.
+
+`PolicyEngine` now permits GET and POST for `sql_syntax_probe_v1`, matching the
+validator ceiling instead of the wider GET/HEAD/POST set.
+
+`_bounded_planning_context` in `engagement_ops/loop.py` trims choices to fit the
+60 KiB model input budget. It keeps `target_intelligence` on every rebuild, so
+the planner does not lose recorded responses and relationships exactly when the
+context is largest.
+
+## Automatic skillfile selection from target facts — 14 December 2026
+
+`target_skills.py` chooses skillfiles from saved page facts after collection,
+not from an operator choice before it. `profile_target` reads only the saved URL,
+media type and response body. It records bounded features: query and path
+parameters, API or GraphQL routes, object identifiers, HTML forms, file uploads,
+tokens, template and XML markers, WebSocket use, session routes and framework
+hints. `select_target_skills` then considers the 48-skill catalog and selects only the top three applicable matches per artifact. Each local skill has an advisory mapping; a match is guidance for analysis, not proof of a vulnerability.
+
+A skillfile with `intelligence.review_status: author_reviewed` uses its declared
+`relevant_observations`. A skillfile without that metadata uses the reviewed
+trigger catalog in the same module. A specific marker outranks a generic page
+context, and ties sort by skill ID. `AnalysisEngine.analyze_source` uses the
+selection for saved HTML, API responses and JavaScript when no explicit `--skill`
+is given, retaining applicable deterministic source-indicator guidance. Matching
+skills are limited to the top three and processed sequentially over at most two chunks and six analysis jobs
+per artifact. Artifact-count limits are unchanged. The guided setup class picker
+is removed; new profiles remain collection-only and reviewed profiles retain
+their explicit active-testing permissions.
+
+The selector is advisory. It does not change scope, policy, budget, evidence or
+approval rules, does not authorize a validator and does not create a finding.
+An explicit `--skill` still selects exactly one skillfile. A page with no
+applicable recorded fact is skipped with its reason, so a silent page cannot
+produce an invented class.
+
+Tests: `tests/test_target_skills.py` covers plain text and static resources,
+API routes, HTML forms, GraphQL/JWT markers, determinism and bounds.
+`tests/test_analysis.py` covers automatic selection and explicit override.
 
 ## Historical Phase 16 container checkpoint (8 December 2026)
 

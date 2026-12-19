@@ -102,6 +102,11 @@ def test_no_unrestricted_arguments(tool):
             "example.test",
         ),
         (
+            "gau",
+            "https://example.test/old/page?q=1\n",
+            "example.test",
+        ),
+        (
             "wafw00f",
             '[{"url":"https://example.test/","detected":false,"firewall":"None","manufacturer":"None"}]',
             "example.test",
@@ -116,6 +121,26 @@ def test_parsers_preserve_source_and_uncertainty(tool, raw, expected):
     assert record["line"] == 1 and record["epistemic_state"] == "unverified"
     if tool == "wafw00f":
         assert record["waf_detected"] is False and record["waf_candidate"] is None
+    if tool == "gau":
+        assert record["historical_observation"] is True and record["parameters"] == ["q"]
+
+
+def test_gau_arguments_are_a_bounded_preview_only():
+    args = build_arguments("gau", {"target": "Example.Test."})
+    assert args == ("example.test", "--providers", "wayback,commoncrawl,otx,urlscan")
+    with pytest.raises(ValueError):
+        build_arguments("gau", {"target": "https://example.test/page?q=1"})
+    with pytest.raises(ValueError):
+        build_arguments("gau", {"target": "-o/tmp/evil"})
+
+
+def test_gau_parser_rejects_non_url_lines_without_echoing_them():
+    raw = b"https://example.test/a?x=1\nnot a url secret-here\nhttps://example.test/a?x=1\n"
+    result = parse_output("gau", raw)
+    assert len(result.observations) == 1
+    assert result.duplicates == 1
+    assert len(result.errors) == 1
+    assert "secret-here" not in str(result.errors)
 
 
 @pytest.mark.parametrize("tool", list(CONTRACTS))

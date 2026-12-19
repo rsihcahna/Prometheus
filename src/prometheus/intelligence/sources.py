@@ -577,8 +577,16 @@ class SavedEvidenceReader:
         return observation
 
     def _artifact(self, result, row, provenance, text, payload, media):
+        from prometheus.target_skills import profile_target
+
         aid = row["artifact_id"]
         source_url = provenance["normalized_url"]
+        recorded = profile_target(source_url, media, text).features
+        context = tuple(
+            label
+            for feature, label in (("sql_context", "sql_related_text"), ("nosql_observation", "nosql_related_text"))
+            if feature in recorded
+        )
         shared = dict(
             artifact_id=aid,
             request_id=provenance["request_id"],
@@ -594,6 +602,7 @@ class SavedEvidenceReader:
                 source_url,
                 provenance["request_method"],
                 kind="json_structure",
+                context_features=context,
                 response_keys=keys,
                 location=provenance["provenance_id"],
                 **shared,
@@ -616,6 +625,18 @@ class SavedEvidenceReader:
                                 update={"response_keys": keys, "response_shape_observed": True}
                             )
         else:
+            if context:
+                self._add(
+                    result,
+                    "artifact",
+                    aid,
+                    source_url,
+                    provenance["request_method"],
+                    kind="html" if "html" in media else "javascript" if "javascript" in media else "endpoint_reference",
+                    context_features=context,
+                    location=f"{provenance['provenance_id']}:saved-context",
+                    **shared,
+                )
             try:
                 extracted = extract_html(source_url, text) if "html" in media else extract_javascript(source_url, text)
             except (ValueError, RecursionError):
@@ -632,6 +653,7 @@ class SavedEvidenceReader:
                     ep.url,
                     ep.method or "UNKNOWN",
                     kind="html" if "html" in media else "javascript",
+                    context_features=ep.context_features,
                     parameters=ep.parameter_names,
                     location=f"{provenance['provenance_id']}:line:{ep.source_line}",
                     **shared,

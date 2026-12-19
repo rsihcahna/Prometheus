@@ -506,6 +506,8 @@ class AuthzDiffRunner:
                 vulnerability_type="IDOR_BOLA",
                 asset=FindingAsset(
                     host=parsed.hostname or self.snapshot.program.scope.in_scope_hosts[0],
+                    scheme=parsed.scheme if parsed.scheme in {"http", "https"} else None,
+                    port=parsed.port,
                     path=parsed.path or "/",
                 ),
                 status="candidate",

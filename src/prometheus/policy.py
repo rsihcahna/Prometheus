@@ -43,6 +43,8 @@ _TOOL_SWITCHES = {
     "header_security_observation_v1": "header_security_observation",
     "custom_operator_probe_v1": "custom_payload_validation",
 }
+# These flags are required in addition to the native verification-family switch.
+_ADDITIONAL_VULNERABILITY_SWITCHES = {"ssrf_callback_v1": "ssrf_controlled_callback"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,7 +154,7 @@ class PolicyEngine:
         if native_verification:
             allowed_methods = set(methods_for(tool_name))
         elif tool_name == "sql_syntax_probe_v1":
-            allowed_methods = {"GET", "HEAD", "POST"}
+            allowed_methods = {"GET", "POST"}
         else:
             allowed_methods = {"GET", "HEAD"}
         if method is not None and method.upper() not in allowed_methods:
@@ -194,7 +196,9 @@ class PolicyEngine:
             ):
                 return f"tool {tool_name} is disabled by the frozen policy"
 
-        vulnerability_switch = _VULNERABILITY_SWITCHES.get(tool_name)
+        vulnerability_switch = _VULNERABILITY_SWITCHES.get(tool_name) or _ADDITIONAL_VULNERABILITY_SWITCHES.get(
+            tool_name
+        )
         if vulnerability_switch and not getattr(self.policy.vulnerability_validation, vulnerability_switch):
             return f"vulnerability validation {vulnerability_switch} is disabled by the frozen policy"
         return None

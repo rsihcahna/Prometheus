@@ -87,17 +87,80 @@ caido:
   maximum_har_entries: 10000
 
 verification:
-  # Native verification is opt-in per skill. A probe also needs the frozen
+  # Reviewed contracts are available; a probe still needs the frozen
   # program's low_impact_validation switch (or its specific vulnerability
   # switch) and an active_validation activity class where applicable.
-  enabled_skills: []
+  enabled_skills:
+    - api-inventory
+    - authentication
+    - authorization
+    - business-logic
+    - cache-deception
+    - cache-poisoning
+    - clickjacking
+    - client-side-redirect
+    - command-injection
+    - cors
+    - csrf
+    - deserialization
+    - dom-clobbering
+    - error-handling
+    - file-inclusion
+    - file-upload
+    - graphql
+    - header-injection
+    - host-header
+    - idor
+    - jwt
+    - ldap-injection
+    - logging-monitoring
+    - mass-assignment
+    - mfa
+    - nosql-injection
+    - oauth-oidc
+    - open-redirect
+    - password-reset
+    - path-traversal
+    - prototype-pollution
+    - race-condition
+    - request-smuggling
+    - resource-consumption
+    - security-misconfiguration
+    - sensitive-business-flow
+    - sensitive-exposure
+    - session-management
+    - sql-injection
+    - ssrf
+    - ssti
+    - subdomain-takeover
+    - unsafe-api-consumption
+    - weak-cryptography
+    - websocket
+    - xpath-injection
+    - xss
+    - xxe
   identities: []
   callback_url: null
   callback_poll_url: null
   callback_token_env: PROMETHEUS_CALLBACK_TOKEN
   owned_lab_only_for_dangerous: true
   allow_active_xss_poc: false
-  allow_metacharacter_probes: false
+  allow_metacharacter_probes: true
   allow_state_change: false
   allow_destructive_checks: false
   max_requests_per_skill: 30
+
+# Availability only: installed, hash-pinned tools and a matching frozen policy are still required.
+native_tools:
+  subfinder:
+    enabled: true
+  dnsx:
+    enabled: true
+  httpx:
+    enabled: true
+  katana:
+    enabled: true
+  gau:
+    enabled: true
+  wafw00f:
+    enabled: true

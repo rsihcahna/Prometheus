@@ -210,6 +210,7 @@ def seed_input_candidates(
                 content_hash=row["content_hash"],
             )
             EvidenceLedger(database).add(evidence)
+            parts = urlsplit(url)
             finding = FindingRecord(
                 finding_id=finding_id,
                 run_id=run_id,
@@ -217,7 +218,13 @@ def seed_input_candidates(
                 program_id=snapshot.program.program_id,
                 title=f"Input surface awaiting {kind} assessment",
                 vulnerability_type=kind,
-                asset=FindingAsset(host=urlsplit(url).hostname, path=urlsplit(url).path or "/", parameters=names),
+                asset=FindingAsset(
+                    host=parts.hostname,
+                    scheme=parts.scheme,
+                    port=parts.port,
+                    path=parts.path or "/",
+                    parameters=names,
+                ),
                 status="candidate",
                 confidence=FindingConfidence(
                     label="low", score=0.1, rationale="Observed input only; no vulnerability demonstrated."

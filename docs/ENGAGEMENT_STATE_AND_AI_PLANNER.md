@@ -34,10 +34,12 @@ grant permission or imply a negative vulnerability result.
 
 Existing `AGENTS.md`, PRD, implementation plan, feature register,
 architecture, planner requirements and blinded benchmark specification were
-reviewed. The loader confirms 48 skillfiles, with 45 manual-only and three
-automatically selectable references. A catalog entry is not itself an executable
-tool; the separate `prometheus.verification` registry and `prometheus verify`
-command hold the deterministic presence/absence contracts.
+reviewed. The loader confirms 48 skillfiles. The 45 `selection.manual_only`
+flags are still present, but they no longer limit automatic analysis guidance:
+`target_skills.py` selects the applicable skillfiles from saved page facts. A
+catalog entry is not itself an executable tool; the separate
+`prometheus.verification` registry and `prometheus verify` command hold the
+deterministic presence/absence contracts.
 
 ## Components and persisted state
 

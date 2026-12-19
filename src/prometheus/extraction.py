@@ -26,6 +26,7 @@ class Endpoint:
     source_line: int | None = None
     source_byte: int | None = None
     confidence: str = "observed"
+    context_features: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,8 +97,14 @@ class _HTMLExtractor(HTMLParser):
             method = (attributes.get("method") or "get").strip().upper()
             if method not in {"GET", "POST"}:
                 method = None
-            self._form = {"url": action, "method": method, "names": [], "line": line}
+            self._form = {"url": action, "method": method, "names": [], "line": line, "features": set()}
         elif self._form is not None and tag in {"input", "textarea", "select", "button"}:
+            if tag == "input":
+                input_type = (attributes.get("type") or "").strip().casefold()
+                if input_type == "password":
+                    self._form["features"].add("credential_form")
+                elif input_type == "file":
+                    self._form["features"].add("upload_form")
             name = attributes.get("name")
             if name and name not in self._form["names"]:
                 self._form["names"].append(name)
@@ -128,6 +135,7 @@ class _HTMLExtractor(HTMLParser):
                     path=urlsplit(form["url"]).path or "/",
                     method=form["method"],
                     parameter_names=tuple(dict.fromkeys((*query_names, *form["names"]))),
+                    context_features=tuple(sorted(form["features"])),
                     discovery_method="form",
                     source_line=form["line"],
                     confidence="observed",

@@ -10,8 +10,8 @@ repos:
   - repo: local
     hooks:
       - id: mypy-safety-modules
-        name: mypy (network, scope, policy, workflow models, validators)
-        entry: python -m mypy src/prometheus/network.py src/prometheus/scope.py src/prometheus/policy.py src/prometheus/workflow_models.py src/prometheus/validators.py
+        name: mypy (network, scope, policy, workflow models, validators, verification)
+        entry: python -m mypy src/prometheus/network.py src/prometheus/scope.py src/prometheus/policy.py src/prometheus/workflow_models.py src/prometheus/validators.py src/prometheus/verification/callback.py src/prometheus/verification/contracts.py src/prometheus/verification/engine.py src/prometheus/verification/planner.py
         language: system
         pass_filenames: false
         types: [python]

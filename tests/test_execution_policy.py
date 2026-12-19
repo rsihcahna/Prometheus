@@ -117,6 +117,48 @@ def test_unknown_and_unlisted_mcp_tools_are_fail_closed() -> None:
     assert any(term in unlisted.reason.lower() for term in ("disabled", "enabled", "allowlist"))
 
 
+@pytest.mark.parametrize(
+    ("enabled", "family", "target", "method", "cost", "allowed"),
+    [
+        (False, True, "https://app.example.test/item", "GET", 1, False),
+        (True, True, "https://app.example.test/item", "GET", 1, True),
+        (True, False, "https://app.example.test/item", "GET", 1, False),
+        (True, True, "https://outside.example.test/item", "GET", 1, False),
+        (True, True, "https://app.example.test/item", "DELETE", 1, False),
+        (True, True, "https://app.example.test/item", "GET", 101, False),
+    ],
+)
+def test_callback_validator_requires_its_explicit_policy_and_existing_boundaries(
+    enabled, family, target, method, cost, allowed
+):
+    program = load_program_config(PROGRAM_PATH)
+    program = program.model_copy(
+        update={
+            "activity": program.activity.model_copy(
+                update={"permitted_classes": ("passive_collection", "active_validation")}
+            ),
+            "execution_policy": program.execution_policy.model_copy(
+                update={
+                    "tools": program.execution_policy.tools.model_copy(update={"low_impact_validation": family}),
+                    "vulnerability_validation": program.execution_policy.vulnerability_validation.model_copy(
+                        update={"ssrf_controlled_callback": enabled}
+                    ),
+                }
+            ),
+        }
+    )
+    decision = PolicyEngine(create_run_snapshot(program)).evaluate(
+        tool_name="ssrf_callback_v1",
+        action_class="active_validation",
+        target_url=target,
+        method=method,
+        request_budget_cost=cost,
+    )
+    assert decision.allowed is allowed
+    if not enabled:
+        assert "ssrf_controlled_callback" in decision.reason
+
+
 def test_header_observation_requires_explicit_low_impact_switch() -> None:
     program = load_program_config(PROGRAM_PATH)
     snapshot = create_run_snapshot(program)

@@ -131,7 +131,7 @@ def test_blank_rules_link_prompts_for_written_source_and_makes_no_request(
     )
     result = CliRunner().invoke(
         cli.app,
-        ["recon", "run", "--target", "http://demo.example.test/", "--plan-only"],
+        ["recon", "run", "--legacy-setup", "--target", "http://demo.example.test/", "--plan-only"],
         input=f"\n{WRITTEN_SOURCE}\nPassive GET collection is permitted.\nresearcher\n\n\n",
     )
     assert result.exit_code == 0, result.output
@@ -166,7 +166,7 @@ def test_http_target_entered_as_rules_source_can_be_corrected_in_place(
     )
     result = CliRunner().invoke(
         cli.app,
-        ["recon", "run", "--target", "http://demo.example.test/login.jsp", "--plan-only"],
+        ["recon", "run", "--legacy-setup", "--target", "http://demo.example.test/login.jsp", "--plan-only"],
         input=(
             "http://demo.example.test/login.jsp\n"
             f"{WRITTEN_SOURCE}\n"
@@ -206,7 +206,7 @@ def test_citation_in_first_source_prompt_is_accepted_without_second_prompt(
     )
     result = CliRunner().invoke(
         cli.app,
-        ["recon", "run", "--target", "http://demo.example.test/login.aspx", "--plan-only"],
+        ["recon", "run", "--legacy-setup", "--target", "http://demo.example.test/login.aspx", "--plan-only"],
         input=f"{WRITTEN_SOURCE}\nPassive GET only on the login page.\nresearcher\n\n\n",
     )
     assert result.exit_code == 0, result.output
@@ -239,6 +239,7 @@ def test_written_source_flag_can_plan_without_prompt_or_network(monkeypatch, tmp
     command = [
         "recon",
         "run",
+        "--legacy-setup",
         "--target",
         "https://demo.example.test/",
         "--authorization-note",
@@ -290,6 +291,7 @@ def test_wrong_host_source_note_can_be_corrected_without_restarting(monkeypatch,
         [
             "recon",
             "run",
+            "--legacy-setup",
             "--target",
             "http://testaspnet.example.test/login.aspx",
             "--authorization-note",
@@ -308,7 +310,7 @@ def test_wrong_host_source_note_can_be_corrected_without_restarting(monkeypatch,
     assert (tmp_path / "state" / "programs" / "auto").exists()
 
 
-def test_blank_required_value_and_invalid_check_only_repeat_the_current_prompt(
+def test_blank_required_value_only_repeats_the_current_prompt_without_a_check_picker(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
@@ -334,24 +336,16 @@ def test_blank_required_value_and_invalid_check_only_repeat_the_current_prompt(
     )
     result = CliRunner().invoke(
         cli.app,
-        ["recon", "run", "--target", "https://demo.example.test/", "--plan-only"],
-        input=(
-            f"{WRITTEN_SOURCE}\n"
-            "\n"
-            "Passive GET collection is permitted.\n"
-            "researcher\n"
-            "\n"
-            "security_header\n"
-            "security_headers\n"
-        ),
+        ["recon", "run", "--legacy-setup", "--target", "https://demo.example.test/", "--plan-only"],
+        input=(f"{WRITTEN_SOURCE}\n\nPassive GET collection is permitted.\nresearcher\n\n"),
     )
 
     assert result.exit_code == 0, result.output
     output = " ".join(result.output.split())
     assert result.output.count("Summarize the written scope") == 2
-    assert "unsupported URL-first check(s)" in result.output
-    assert result.output.count("Assessment activity permitted") == 2
-    assert "Enabled activity: passive collection plus explicitly selected checks: security_headers" in output
+    assert "Assessment activity permitted" not in result.output
+    assert "Skillfile selection: automatic" in output
+    assert "passive GET collection only" in output
     assert "Plan is valid. No network request was made." in output
 
 
@@ -381,7 +375,7 @@ def test_invalid_exclusion_path_repeats_only_the_exclusion_prompt(
     )
     result = CliRunner().invoke(
         cli.app,
-        ["recon", "run", "--target", "https://demo.example.test/", "--plan-only"],
+        ["recon", "run", "--legacy-setup", "--target", "https://demo.example.test/", "--plan-only"],
         input=(f"{WRITTEN_SOURCE}\nPassive GET collection is permitted.\nresearcher\nadmin\n/admin*\n\n"),
     )
 
@@ -464,7 +458,7 @@ def test_url_only_command_needs_explicit_confirmation_before_crawl(monkeypatch, 
 
     monkeypatch.setattr(cli, "Database", FakeDatabase)
     monkeypatch.setattr(cli, "ReconCrawler", FakeCrawler)
-    command = ["recon", "run", "--target", "https://app.example.test/shop/"]
+    command = ["recon", "run", "--legacy-setup", "--target", "https://app.example.test/shop/"]
 
     denied = CliRunner().invoke(
         cli.app, command, input=(f"{RULES}\nPassive GET crawling is permitted.\nresearcher\n\n\nN\n")
@@ -548,6 +542,7 @@ def test_url_only_crawl_analyzes_saved_pages_unless_opted_out(
     command = [
         "recon",
         "run",
+        "--legacy-setup",
         "--target",
         "https://app.example.test/",
         "--authorization-note",
@@ -658,23 +653,26 @@ def test_url_only_runs_deterministic_checks_even_when_model_analysis_fails(
     monkeypatch.setattr(cli, "_analyze_saved_pages", lambda *args, **kwargs: analysis_complete)
     monkeypatch.setattr(cli, "_show_run_overview", lambda *args: None)
 
+    target = "https://app.example.test/"
+    reviewed = build_url_scoped_program(
+        target=target,
+        authorization_note="Vendor documentation says app.example.test is open for passive testing.",
+        rules_summary="Written rules permit the selected checks on this exact host.",
+        operator="researcher",
+        authorized_checks=("security_headers", "inert_marker_xss"),
+    )
+    save_url_profile(reviewed, auto_profile_path(target))
+
     result = CliRunner().invoke(
         cli.app,
         [
             "recon",
             "run",
+            "--legacy-setup",
             "--target",
-            "https://app.example.test/",
-            "--authorization-note",
-            "Vendor documentation says app.example.test is open for passive testing.",
-            "--rules-summary",
-            "Written rules permit the selected checks on this exact host.",
+            target,
             "--operator",
             "researcher",
-            "--excluded-paths",
-            "",
-            "--authorized-check",
-            "security_headers,inert_marker_xss",
             "--max-actions",
             "4",
         ],

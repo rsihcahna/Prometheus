@@ -4,6 +4,301 @@
 **Source of truth:** `PRD.md`\
 **Execution rule:** one phase at a time; stop at each exit gate.
 
+## Automatic catalog analysis and setup simplification - 16 December 2026
+
+**MAINTENANCE FIX - NOT A PHASE EXIT GATE.** Remove the guided activity picker
+and `--authorized-check` from recon and engagement create/edit. All 48 local
+skillfiles have advisory mappings, and saved HTML, API and JavaScript facts queue
+only the top three matching skills sequentially, bounded to two chunks and six jobs per artifact.
+Existing artifact limits and the explicit `analysis run --skill` override remain.
+New guided profiles permit collection and local analysis; existing reviewed
+profiles retain their exact testing permissions. This does not add autonomous
+dispatch of all verification contracts or expand scope or authority.
+
+Detailed operator verification and evidence paths remain in the private local
+depth-completion tracker; this public milestone plan summarizes current work
+without exposing machine-local paths. The historical 14 December checkpoint
+below describes the previous narrower catalog and JavaScript behavior.
+
+## Automatic skillfile selection — 14 December 2026
+
+**MAINTENANCE FIX — NOT A PHASE EXIT GATE.** The operator had to choose a
+vulnerability class before analysis, and only three of the 48 skillfiles
+selected automatically. Analysis now derives bounded facts from each saved page
+and chooses the applicable skillfiles itself. No scope, policy, budget,
+evidence or approval boundary was changed.
+
+- [x] **Selection needs no upfront class.** `src/prometheus/target_skills.py`
+  derives URL, media-type and body facts and ranks at most three skillfiles.
+  Structured `intelligence` metadata is used when present; a reviewed trigger
+  catalogue covers the skillfiles without that metadata.
+- [x] **The analysis path uses the selection.** `AnalysisEngine.analyze_source`
+  uses the automatic selection for HTML pages and API responses when no
+  explicit `--skill` is given. Saved JavaScript keeps the deterministic-signal
+  route. At most two chunks and six jobs are used for one automatic selection.
+- [x] **The operator sees the choice.** `analysis run` prints the selected
+  skillfile IDs, and each analysis record keeps its skill ID, version and hash.
+- [x] **The override remains.** An explicit `--skill` still selects exactly one
+  skillfile. Selection grants no execution authority and creates no finding.
+
+Files: `src/prometheus/target_skills.py`, `src/prometheus/analysis.py`,
+`src/prometheus/recon_cli.py`, `tests/test_target_skills.py`,
+`tests/test_analysis.py`, `PRD.md`, `docs/ARCHITECTURE.md`,
+`docs/ASSESSMENT_WORKFLOW.md`, `docs/web-skill-catalog.md`,
+`docs/FEATURE_STATUS.md`.
+
+Verification commands and actual outcomes:
+
+- `.venv/Scripts/python.exe -m pytest tests/test_target_skills.py tests/test_analysis.py tests/test_skills.py -q`:
+  **27 passed**.
+
+Not run: a live target, an owned-lab acceptance run, or the full suite for this
+change.
+
+Known limits: the trigger catalogue is project-authored and does not certify
+applicability. Skillfiles without `intelligence` metadata are selected from that
+catalogue, not from per-skill evidence rules. Saved JavaScript still uses only
+the seven deterministic indicator rules.
+
+## Attack planning review — 14 December 2026 (fourth pass)
+
+**MAINTENANCE FIX — NOT A PHASE EXIT GATE.** The attack plan was split into
+ten steps and each step was checked against its own claim. No target, policy,
+scope or evidence boundary was widened. A plan that could not reach its own
+parameter is now blocked instead of sending a request that cannot reproduce.
+
+| Step | State | Defect found |
+| --- | --- | --- |
+| 1. Freeze scope and program rules | Strong | `RunScopeSnapshot` checks the scope hash and the rules source. |
+| 2. Seed candidates from saved evidence | Weak | Only host, path and parameter names were kept; the observed scheme and port were lost. |
+| 3. Select the validator contract | Strong | Three fixed contracts; other types are blocked as unsupported. |
+| 4. Build the exact target and method | Weak | Scheme and port were guessed; the SQLi plan ignored the observed method; XSS sent GET to a POST surface. |
+| 5. Policy preflight | Weak | SQLi allowed HEAD but the validator permits GET and POST only. |
+| 6. Build choices and dedupe | Strong | Fingerprints and source-evidence checks are in place. |
+| 7. Budget filter | Strong | Per-run, per-capability and tool-call limits are checked. |
+| 8. Validate the model proposal | Strong | Exact choice, capability, arguments and reference subset are required. |
+| 9. Dispatch with re-check | Strong | Finding hash, plan equality, policy and cancellation are re-checked. |
+| 10. Record and replan | Weak | The context trim dropped target intelligence from the planner prompt. |
+
+Fixes:
+
+- [x] **The plan guessed the origin.** `FindingAsset` now records the observed
+  `scheme` and `port`. `AssessmentPlanner._target_url` uses them while they are
+  permitted by the frozen scope; an observed scheme or port outside scope now
+  blocks the plan instead of silently switching origin.
+- [x] **The SQLi plan ignored the observed method.** A finding with
+  `asset.method = "POST"` now gets a POST form probe, not a GET query probe.
+  An observed PUT, PATCH, DELETE or OPTIONS blocks with an exact reason.
+- [x] **The XSS plan sent GET to a POST surface.** The inert-marker contract is
+  GET-only, so a non-GET observed method now blocks. A GET that cannot reach the
+  parameter is not evidence.
+- [x] **The SQLi policy method ceiling was wider than the validator.** Policy now
+  permits GET and POST only, matching `SQLSyntaxProbeValidator`.
+- [x] **The context trim dropped `target_intelligence`.** Choices are still
+  removed to fit the input budget, and the dossier now survives every rebuild.
+
+Files: `src/prometheus/findings.py`, `src/prometheus/sqli.py`,
+`src/prometheus/analysis.py`, `src/prometheus/authz_diff.py`,
+`src/prometheus/payload_synthesis.py`, `src/prometheus/autonomous_planner.py`,
+`src/prometheus/policy.py`, `src/prometheus/engagement_ops/loop.py`,
+`tests/test_workflow.py`, `tests/test_engagement_planner.py`,
+`docs/ARCHITECTURE.md`. Three tests were added.
+
+Verification commands and actual outcomes:
+
+- `.venv/Scripts/python.exe -m pytest tests/test_workflow.py tests/test_engagement_planner.py tests/test_engagement_loop.py tests/test_findings.py -q`:
+  **84 passed**.
+- `.venv/Scripts/python.exe -m pytest tests/test_workflow.py -q -k "observed_method or observed_scheme"`:
+  **2 passed**.
+- `.venv/Scripts/python.exe -m pytest tests/test_reports.py tests/test_action_serialization.py tests/test_legacy_reconciliation.py tests/test_verification.py tests/test_callback.py -q`:
+  **246 passed, 2 failed**. Both failures are the pre-existing legacy
+  skill-provenance failures (`stale or unreviewed skill provenance`), not this
+  change.
+- `.venv/Scripts/python.exe -m ruff check` on every changed file: clean.
+- `git diff --check`: clean.
+
+Not run: any live target request, owned-lab acceptance, or a full-suite run for
+this pass.
+
+Remaining weaknesses, not fixed:
+
+- The MCP monitoring choice cites the oldest observation (`view.observations[:1]`),
+  not the newest.
+- `FindingAsset.host` with a port, an uppercase host, or an IPv6 literal is
+  rejected by `_target_url`.
+- Only the header, XSS and SQLi contracts are planned; other finding types stay
+  unsupported.
+
+## Native verification verdict repair — 14 December 2026 (third pass)
+
+**MAINTENANCE FIX — NOT A PHASE EXIT GATE.** No target, policy, scope or
+evidence boundary was widened. These probes or evaluators could not support
+their own verdict:
+
+- [x] **The cache-key verdict was inverted.** A different body for a changed
+  component means the cache keeps a separate entry, not that the component is
+  unkeyed. The variant request also sent `Cache-Control: no-cache`, which asks
+  the cache to revalidate and prevents a reused entry. The variant now has no
+  such header, and `vulnerable` needs a cache HIT whose body matches the
+  baseline. A separate entry gives `not_vulnerable`; a variant that was not
+  served from cache gives `inconclusive`.
+- [x] **API inventory counted a soft-404 shell as a live route.** The plan now
+  sends one random-path baseline. A route whose body matches that baseline is
+  not evidence. No undocumented route gives `inconclusive`, not a vacuous
+  `not_vulnerable`.
+- [x] **CSRF counted a 200 error page as success.** A page that names CSRF,
+  XSRF or anti-forgery and also carries a refusal word now gives
+  `not_vulnerable`.
+- [x] **Mass assignment counted a 5xx as a rejection.** Only 401/403/400/409/422
+  now mean the field was rejected; another failure gives `inconclusive`.
+- [x] **GraphQL counted a null viewer as sensitive data.** The response now
+  needs a non-empty `email` or `role` value.
+- [x] **The WebSocket handshake key was invalid.** RFC 6455 needs a base64
+  16-byte nonce; a compliant server rejected the handshake before it checked
+  the origin. The planner now sends a valid key.
+- [x] **A protocol-relative redirect was described as an in-scope path.** The
+  verdict is unchanged when the host is not the supplied destination, but the
+  rationale now says so.
+
+Files: `src/prometheus/verification/evaluators.py`,
+`src/prometheus/verification/planner.py`, `tests/test_verification.py`,
+`docs/ARCHITECTURE.md`. Eight evaluator cases and one planner case were added;
+two cache cases were replaced because they asserted the inverted logic.
+
+Verification commands and actual outcomes:
+
+- `.venv/Scripts/python.exe -m pytest tests/test_verification.py tests/test_callback.py -q`:
+  **207 passed**.
+- `.venv/Scripts/python.exe -m ruff check src/prometheus/verification/ tests/test_verification.py`:
+  clean.
+- `.venv/Scripts/python.exe -m mypy src/prometheus/verification`: **2 errors**,
+  both pre-existing on unchanged lines (`evaluators.py:241` status comparison,
+  `cli.py:64` join argument). mypy is not a passing gate in this tree.
+- `git diff --check`: clean.
+
+Not run: any live target request, owned-lab acceptance, or a full-suite run for
+this third pass. The earlier full-suite baseline and its eight unrelated
+failures are recorded below.
+
+## Native verification false-positive repair — 14 December 2026 (second pass)
+
+**MAINTENANCE FIX — NOT A PHASE EXIT GATE.** No target, policy, scope or
+evidence boundary was widened. These evaluators could claim a result that the
+observation did not show:
+
+- [x] **IDOR accepted a soft-404 page as the victim object.** The reverse
+  cross-account branch treated any 2xx as access, and the forward branch treated
+  any body different from the caller's own object as the victim's object. Both
+  directions now require the cross-request body to match the victim-owner body.
+- [x] **Path traversal counted its own reflected input as file content.** If the
+  path-like probe value appears in the response, the fixture marker came from
+  reflection. This now gives `inconclusive`, not `vulnerable`. Absence also needs
+  a completed probe, not only a completed baseline.
+- [x] **Cache deception counted parameter reflection as a cache-key gap.** A body
+  difference caused by the reflected `cache_probe` value now gives
+  `inconclusive`.
+- [x] **Error disclosure matched a normal page.** A 200 page that links to
+  `/app/main.js` was reported as leaked internals. A filesystem path now needs an
+  error status or an exception/framework marker; a traceback in a 200 response
+  still counts.
+- [x] **A generic password-reset 200 page was reported as token acceptance.** A
+  success page now needs password-acceptance copy; a generic "if the token is
+  valid" page gives `inconclusive`.
+- [x] **Missing or failed observations produced `not_vulnerable`.** CORS,
+  host-header and path-traversal absence now requires at least one completed
+  response.
+- [x] **Empty GraphQL `data` was reported as sensitive.** The field check now
+  needs at least one named member inside `data`.
+- [x] **The race probe was sent one request at a time.** The engine promised
+  "two concurrent requests" but appended them in a serial loop, so the verdict
+  described replay, not concurrency. The race pair is now dispatched with two
+  worker threads; the client keeps its rate limit, budget and locks.
+- [x] **A plan identity was not read from the caller's context.** Dispatch
+  re-read credentials from the environment and dropped a context identity whose
+  environment entry was unset. It now uses the identities the caller resolved.
+
+Files: `src/prometheus/verification/evaluators.py`,
+`src/prometheus/verification/engine.py`, `tests/test_verification.py`,
+`docs/ARCHITECTURE.md`. Eight new evaluator cases, four absence cases and one
+engine concurrency case were added.
+
+Verification commands and actual outcomes:
+
+- `.venv/Scripts/python.exe -m pytest tests/test_verification.py tests/test_callback.py -q`:
+  **199 passed**.
+- `.venv/Scripts/python.exe -m ruff check src/prometheus/verification/ tests/test_verification.py`:
+  clean.
+- `git diff --check`: clean.
+
+Not run: any live target request, owned-lab acceptance, or a full-suite run for
+this second pass. The earlier full-suite baseline and its eight unrelated
+failures are recorded in the section below.
+
+## Native verification signal repair — 14 December 2026
+
+**MAINTENANCE FIX — NOT A PHASE EXIT GATE.** No next phase started and no
+target, policy or evidence boundary was widened. Three defects in the existing
+native verification path made two skills weaker than their own contracts:
+
+- [x] **Reflected XSS could not reach `vulnerable`.** The default plan sent one
+  inert text marker, and the evaluator returned `inconclusive` for an inert
+  reflection, so only `allow_active_xss_poc` could produce a verdict. The plan
+  now also sends one harmless custom-element markup value
+  (`<prometheus-inert>...</prometheus-inert>`). Raw angle brackets in an HTML
+  response give `vulnerable` at medium confidence; an encoded response gives
+  `not_vulnerable` at high confidence; a non-HTML response stays `inconclusive`.
+  No script, event handler or `javascript:` value is sent.
+- [x] **SQL injection was error-based only.** Added a non-destructive true/false
+  condition pair to the existing baseline, control and quote requests. The
+  evaluator claims `vulnerable` at medium confidence only when the true-condition
+  response matches the baseline and the false-condition response does not, so an
+  inverted or one-sided difference is not reported. Timing-based blind injection
+  remains unimplemented and is stated as a limit.
+- [x] **Absence of a marker was reported as `not_vulnerable`.** A value that was
+  not reflected now returns `inconclusive`, because stored, DOM-based and
+  deferred reflection cannot be excluded from one response.
+- [x] Added safety regression tests: the default XSS plan contains no
+  `<script`, `javascript:`, `alert(` or `on...=` value, and the full engine run
+  of that plan passes the real scope and policy checks before it reaches a
+  client (covered with a fake client, so no target request is made).
+
+Files: `src/prometheus/verification/planner.py`,
+`src/prometheus/verification/evaluators.py`, `tests/test_verification.py`,
+`docs/ARCHITECTURE.md`. Seven evaluator and planner cases were added; one
+incorrect existing case that asserted `not_vulnerable` for an unencoded marker
+was replaced by the encoded-markup, raw-markup, absent-marker and non-HTML cases.
+
+`skills/xss.md` and `skills/sql-injection.md` were **not** changed. The stored
+hypothesis check in `investigation.py` compares each skill's SHA-256 and version
+with the saved record, and `tests/fixtures/phase17_2_owned_legacy.sqlite3.gz`
+pins those bytes, so editing skill markdown invalidates an owned golden record.
+The new procedure is documented in `docs/ARCHITECTURE.md`; a skill-text update
+needs a separately approved owned-fixture refresh.
+
+Verification commands and actual outcomes:
+
+- `.venv/Scripts/python.exe -m pytest tests/test_verification.py tests/test_skill_review_runtime.py tests/test_skills.py tests/test_legacy_reconciliation.py -q`:
+  **143 passed, 2 failed**; both failures are the pre-existing
+  `test_legacy_reconciliation` provenance drift described below.
+- `.venv/Scripts/python.exe -m pytest -q`: **1,583 passed, 8 failed in 505.66 s**.
+  The 8 failures are unrelated to this change: 2 in
+  `tests/test_legacy_reconciliation.py` (skill-provenance drift; the same 2 fail
+  when the changed source files are reverted to `HEAD`), 2 in
+  `tests/test_report_integrity.py` (Windows `WinError 1314` symlink privilege),
+  and 4 in `tests/test_cli.py` (child-process `result.stdout` is `None` after a
+  cp1252 decode failure; `python -m prometheus --help` itself exits 0).
+- `.venv/Scripts/python.exe -m ruff check src/prometheus/verification tests/test_verification.py`:
+  clean.
+- `git diff --check`: clean.
+- mypy is not a passing gate in this tree: 232 errors in 45 files. Both errors in
+  `verification/` are on unchanged lines (`evaluators.py` status comparison,
+  `cli.py` join argument).
+
+Not run: any live target request, owned-lab acceptance, Kali/Debian native run,
+and the `validators.py` action-preview XSS path, which still rejects markup and
+therefore remains narrower than `prometheus verify`. Reconciling those two paths
+is a listed follow-up, not a claim of completion.
+
 ## Current planning authority — after Phase 18 (9 December 2026)
 
 The latest benchmark engineering checkpoint is **IMPLEMENTED — INDEPENDENT
@@ -1577,3 +1872,35 @@ The archive's JSON files parsed, and checks found no `.git`, `.env`, private-key
 markers or absolute local machine paths. No full test suite was rerun because
 the follow-up only changed documentation and sanitized local paths in evaluation
 receipts. The archive remains local; no repository write was performed.
+
+### Repeatable history-free source archive (19 December 2026)
+
+Added `tools/qa/create_source_archive.py` to prepare a fresh upload ZIP from the
+current Git checkout. It includes current tracked files and non-ignored
+untracked files, omits Git-ignored files plus local data, environment files,
+tool bundles, caches and binary PRD exports, and writes outside the checkout.
+It never deletes or modifies project files, commits, or pushes. Added focused
+tests and README/release-procedure instructions. The operator-approved typo in
+the pending `tests/test_platform_runtime.py` edit was corrected before the
+archive was built.
+
+Validation:
+
+- `.venv\Scripts\python.exe -m pytest tests\test_source_archive.py tests\test_platform_runtime.py -q` — **24 passed**.
+- `.venv\Scripts\python.exe -m ruff check tools\qa\create_source_archive.py tests\test_source_archive.py tests\test_platform_runtime.py` — **passed**.
+- `.venv\Scripts\python.exe -m ruff format --check tools\qa\create_source_archive.py tests\test_source_archive.py tests\test_platform_runtime.py` — **3 files already formatted**.
+- `.venv\Scripts\python.exe -m compileall -q tools\qa\create_source_archive.py tests\test_source_archive.py tests\test_platform_runtime.py` — **passed**.
+
+The full suite was not run. The fresh source archive and its exact-tree scan
+are recorded only after generation; no commit or GitHub push is performed.
+
+The generated source candidate contained **730 files**; exact size and SHA-256
+are printed for each ZIP. Recursive archive inspection found no `.git`, `.env`,
+assessment/workspace directories,
+binary PRD exports, absolute local paths, private-key markers or invalid JSON.
+The one nested ZIP was inspected as well. Gitleaks returned non-zero with **120
+heuristic matches** (119 `generic-api-key`, one `jwt`): 117 matches are
+synthetic evaluation labels; the remaining three are a browser local-storage
+preference key and deliberately dummy credentials/JWT in secret-scanner tests.
+The redacted matches were reviewed and are not usable credentials, but the
+scanner result is explicitly **not clean**. The full suite was not run.

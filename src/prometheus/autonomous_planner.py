@@ -74,6 +74,12 @@ class AssessmentPlanner:
             risk = "One in-scope HEAD request; no body or script payload is sent."
             target_url = self._target_url(finding, marker=False)
         elif finding_type == "xss":
+            if finding.asset.method not in {None, "GET"}:
+                return self._no_action(
+                    finding,
+                    "blocked",
+                    f"observed method {finding.asset.method} is not supported by the inert-marker XSS contract",
+                )
             tool_name = "inert_marker_xss_v1"
             action_class = "active_validation"
             method = "GET"
@@ -86,9 +92,16 @@ class AssessmentPlanner:
         elif finding_type in {"sqli", "sqli_post", "sql_injection"}:
             if not finding.asset.parameters:
                 return self._no_action(finding, "blocked", "no observed SQL input field is available")
+            observed_method = finding.asset.method
+            if observed_method not in {None, "GET", "HEAD", "POST"}:
+                return self._no_action(
+                    finding,
+                    "blocked",
+                    f"observed method {observed_method} is not supported by the SQL syntax probe contract",
+                )
             tool_name = "sql_syntax_probe_v1"
             action_class = "active_validation"
-            method = "POST" if finding_type == "sqli_post" else "GET"
+            method = "POST" if finding_type == "sqli_post" or observed_method == "POST" else "GET"
             request_cost = 3
             purpose = "Compare synthetic baseline, control, and single-quote inputs for SQL error changes."
             expected_impact = "Record SQL error signals for review; absence does not exclude SQLi."
@@ -240,10 +253,20 @@ class AssessmentPlanner:
         path = urlsplit(finding.asset.path)
         if not finding.asset.path.startswith("/") or path.scheme or path.netloc or path.query or path.fragment:
             return None
-        scheme = "https" if "https" in self.snapshot.program.scope.permitted_schemes else "http"
+        scope = self.snapshot.program.scope
+        if finding.asset.scheme is not None:
+            if finding.asset.scheme not in scope.permitted_schemes:
+                return None
+            scheme = finding.asset.scheme
+        else:
+            scheme = "https" if "https" in scope.permitted_schemes else "http"
         default_port = 443 if scheme == "https" else 80
-        permitted_ports = self.snapshot.program.scope.permitted_ports
-        if len(permitted_ports) == 1:
+        permitted_ports = scope.permitted_ports
+        if finding.asset.port is not None:
+            if finding.asset.port not in (permitted_ports or (default_port,)):
+                return None
+            selected_port = finding.asset.port
+        elif len(permitted_ports) == 1:
             selected_port = permitted_ports[0]
         elif not permitted_ports or default_port in permitted_ports:
             selected_port = default_port

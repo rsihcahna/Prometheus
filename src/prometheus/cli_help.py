@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Plain-language, command-derived help for the Prometheus CLI."""
+"""Styled, command-derived help for the Prometheus CLI."""
 
 from __future__ import annotations
 
@@ -10,6 +10,20 @@ from typing import Any
 
 import typer
 from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+from rich.text import Text
+from typer.core import TyperGroup
+
+
+class HelpAwareGroup(TyperGroup):
+    """Remember nested --help before Click consumes the root's remaining args."""
+
+    def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
+        if "--help" in args:
+            ctx.meta["prometheus_help_requested"] = True
+        return super().parse_args(ctx, args)
+
 
 # These are templates, never authorization or real engagement data. The remaining
 # commands receive an example generated from their registered required options.
@@ -97,8 +111,15 @@ NOTES: dict[tuple[str, ...], str] = {
         "confirmation in an interactive terminal; model output cannot verify a finding. "
         "Use --assessment 2 for the second-newest assessment. No target request is sent."
     ),
-    ("results",): "Shows a readable summary of the latest local assessment without looking up IDs.",
-    ("analyze",): "Analyzes already saved pages locally; it does not make a target request.",
+    (
+        "results",
+    ): "Refreshes the latest saved assessment webpage and prints its location. Detailed results stay in that page.",
+    (
+        "analyze",
+    ): "Queues local analysis of saved pages. Use 'prometheus scans' for progress; no target request is made.",
+    (
+        "scans",
+    ): "Lists background jobs, collection progress, provisional collection estimates and results webpages. Use 'scans stop JOB' to request cancellation.",
     ("program", "validate"): (
         "Start here for a saved program profile. Use its displayed scope and policy hashes "
         "when starting the assessment."
@@ -122,9 +143,10 @@ NOTES: dict[tuple[str, ...], str] = {
         "without target requests."
     ),
     ("recon", "run"): (
-        "--target selects a URL, not permission. First use asks for a written permission "
-        "source and which supported checks it permits. Omit --authorized-check for "
-        "passive-only operation; --plan-only previews the scope and sends no target request."
+        "Asks only for a permission source URL when no reviewed profile is available. "
+        "Queues bounded collection and local analysis, returning the terminal immediately. "
+        "Supported explicit source terms are imported; ambiguous sources pause for review in the webpage. "
+        "Use 'prometheus scans' for progress. --plan-only makes no source or target request."
     ),
     ("recon", "dossier"): (
         "Correlates stored endpoints, artifacts, requests, and Caido entries into a compact, "
@@ -191,7 +213,7 @@ NOTES: dict[tuple[str, ...], str] = {
     ),
     ("caido", "replay"): (
         "Requires an active assessment whose frozen policy permits this exact Caido action. "
-        "The general MCP profile does not enable active Replay by default."
+        "Replay requires the exact tool in the frozen assessment allowlist."
     ),
     ("mcp", "discover"): (
         "Shows actual schemas of a reviewed server; discovery does not execute its tools or authorize target testing."
@@ -336,13 +358,17 @@ def _option_hint(path: tuple[str, ...], name: str) -> str:
 def _fill_option_help(group: typer.Typer, prefix: tuple[str, ...] = ()) -> None:
     """Fill missing option descriptions in the existing Typer definitions."""
     for info in group.registered_commands:
-        name = info.name or info.callback.__name__.replace("_", "-")
-        for parameter in inspect.signature(info.callback).parameters.values():
+        callback = info.callback
+        if callback is None:
+            continue
+        name = info.name or callback.__name__.replace("_", "-")
+        for parameter in inspect.signature(callback).parameters.values():
             option_info = parameter.default
             if isinstance(option_info, typer.models.OptionInfo) and not option_info.help:
                 option_info.help = _option_hint((*prefix, name), parameter.name)
-    for info in group.registered_groups:
-        _fill_option_help(info.typer_instance, (*prefix, info.name or ""))
+    for group_info in group.registered_groups:
+        if group_info.typer_instance is not None:
+            _fill_option_help(group_info.typer_instance, (*prefix, group_info.name or ""))
 
 
 def _is_group(command: Any) -> bool:
@@ -402,7 +428,10 @@ def configure_help(app: typer.Typer) -> None:
 
     def attach(group: typer.Typer, prefix: tuple[str, ...] = ()) -> None:
         for info in group.registered_commands:
-            name = info.name or info.callback.__name__.replace("_", "-")
+            callback = info.callback
+            if callback is None:
+                continue
+            name = info.name or callback.__name__.replace("_", "-")
             path = (*prefix, name)
             command = commands[path]
             extra = f"Example: {example_for(path, command)}\nMore guidance: prometheus help {' '.join(path)}"
@@ -411,19 +440,20 @@ def configure_help(app: typer.Typer) -> None:
             if path in NOTES:
                 extra += f"\nNote: {NOTES[path]}"
             info.epilog = f"{info.epilog}\n\n{extra}" if info.epilog else extra
-        for info in group.registered_groups:
-            name = info.name or ""
+        for group_info in group.registered_groups:
+            name = group_info.name or ""
             child_path = (*prefix, name)
-            child = info.typer_instance
+            child = group_info.typer_instance
+            if child is None:
+                continue
             extra = f"Examples and explanations: prometheus help {' '.join(child_path)}"
             child.info.epilog = f"{child.info.epilog}\n\n{extra}" if child.info.epilog else extra
             attach(child, child_path)
 
     attach(app)
     app.info.epilog = (
-        "New here? Run 'prometheus help' for the guided menu, "
-        "'prometheus help knowledge ingest' for one command, or "
-        "'prometheus help all' for the full command index."
+        "Full reference: prometheus help all. Command details: prometheus help knowledge ingest. "
+        "Install the persistent command: --install-command. Optional Tab autocomplete: prometheus completion --help."
     )
 
 
@@ -435,55 +465,72 @@ def _purpose(command: Any) -> str:
     return (command.help or command.short_help or "No description available.").strip().splitlines()[0]
 
 
-def _command_index(console: Console, group: Any, prefix: tuple[str, ...], *, all_commands: bool) -> None:
-    for path, command in _walk_commands(group, prefix):
-        if not all_commands and len(path) != len(prefix) + 1:
-            continue
-        _print(console, f"  {' '.join(path):<34} {_purpose(command)}")
-        if not _is_group(command):
-            _print(console, f"    Example: {example_for(path, command)}")
+def _styled_index(console: Console, root: Any) -> None:
+    console.print(
+        Panel(
+            Text("Prometheus\nAll registered commands, with purposes and examples."),
+            title="Command reference",
+            border_style="cyan",
+        )
+    )
+    sections = [
+        (
+            "General",
+            [(path, command) for path, command in _walk_commands(root) if len(path) == 1 and not _is_group(command)],
+        )
+    ]
+    for name, group in root.commands.items():
+        if _is_group(group):
+            sections.append(
+                (name, [(path, command) for path, command in _walk_commands(group, (name,)) if not _is_group(command)])
+            )
+    for title, commands in sections:
+        table = Table(show_header=False, box=None, padding=(0, 1), expand=True)
+        table.add_column("Command", style="cyan", min_width=24, ratio=2)
+        table.add_column("Description and example", ratio=3)
+        for path, command in commands:
+            details = Text(_purpose(command))
+            details.append("\nExample: " + example_for(path, command), style="dim")
+            table.add_row(" ".join(path), details)
+        console.print(Panel(table, title=Text(title), subtitle="Examples", border_style="dim"))
+    console.print(Text("Details: prometheus help GROUP COMMAND  |  prometheus GROUP COMMAND --help", style="dim"))
 
 
-def render_guide(app: typer.Typer, path: Sequence[str], console: Console) -> bool:
-    """Show a menu, a group index, or detailed help for one command."""
-    root = typer.main.get_command(app)
+def render_guide(
+    app: typer.Typer, path: Sequence[str], console: Console, *, context: typer.Context | None = None
+) -> bool:
+    """Use Typer's own styled help for aliases and Rich panels for the full index."""
+    root_context = context.find_root() if context is not None else None
+    root = root_context.command if root_context is not None else typer.main.get_command(app)
     if not _is_group(root):
         return False
     tokens = tuple(path)
     if not tokens or tokens == ("start",):
-        _print(console, "Prometheus - guided command help")
-        _print(console, "Use 'prometheus help GROUP COMMAND' for examples and option meanings.")
-        _print(console, "Start with:")
-        _print(console, "  prometheus models status                 Check local Ollama models")
-        _print(console, "  prometheus knowledge domains             Choose a knowledge category")
-        _print(console, "  prometheus knowledge add --url URL       Add one permitted web source")
-        _print(console, "  prometheus help knowledge ingest         Add a local PDF or subtitle file")
-        _print(console, "  prometheus knowledge index               Build searchable RAG knowledge")
-        _print(console, "  prometheus knowledge ask --question TEXT Ask using indexed knowledge")
-        _print(console, "  prometheus recon run --target URL --plan-only  Preview authorized recon")
-        _print(console, "  prometheus assessment sequence           Choose ordered assessment stages")
-        _print(console, "  prometheus results                       Read the latest assessment")
-        _print(console, "A URL does not grant testing permission. RAG indexing does not train model weights.")
-        _print(console, "Command groups:")
-        _command_index(console, root, (), all_commands=False)
-        _print(console, "For the complete index: prometheus help all")
+        ctx = root_context or typer.Context(root, info_name="prometheus")
+        typer.echo(root.get_help(ctx), color=ctx.color)
         return True
     if tokens == ("training",):
-        _print(console, "Training and knowledge are different:")
-        _print(console, "  prometheus help knowledge add     - import one permitted HTTPS page or PDF")
-        _print(console, "  prometheus help knowledge ingest  - register a permitted local document")
-        _print(console, "  prometheus knowledge index        - make it searchable with BGE-M3")
-        _print(console, '  prometheus knowledge ask --question "question" - answer with citations')
-        _print(console, "These commands do not change model weights. No 'prometheus train' command exists yet.")
-        _print(console, "Fine-tuning needs the reviewed Phase 12 corpus and a separately authorized Phase 13 run.")
+        console.print(
+            Panel(
+                Text(
+                    "prometheus help knowledge add     - import one permitted HTTPS page or PDF\n"
+                    "prometheus help knowledge ingest  - register a permitted local document\n"
+                    "prometheus knowledge index        - make it searchable with BGE-M3\n"
+                    'prometheus knowledge ask --question "question" - answer with citations\n\n'
+                    "These commands do not change model weights. No 'prometheus train' command exists yet.\n"
+                    "Fine-tuning needs the reviewed Phase 12 corpus and a separately authorized Phase 13 run."
+                ),
+                title="Knowledge and training",
+                border_style="cyan",
+            )
+        )
         return True
     if tokens == ("all",):
-        _print(console, "All Prometheus commands (examples use placeholders, not real targets):")
-        _command_index(console, root, (), all_commands=True)
-        _print(console, "For option details: prometheus help GROUP COMMAND, or append --help.")
+        _styled_index(console, root)
         return True
 
     command: Any = root
+    ctx = root_context or typer.Context(root, info_name="prometheus")
     for token in tokens:
         if not _is_group(command) or token not in command.commands:
             choices = list(command.commands) if _is_group(command) else []
@@ -494,35 +541,6 @@ def render_guide(app: typer.Typer, path: Sequence[str], console: Console) -> boo
             _print(console, "Run 'prometheus help' to list available topics.")
             return False
         command = command.commands[token]
-
-    _print(console, f"prometheus {' '.join(tokens)}")
-    _print(console, _purpose(command))
-    if _is_group(command):
-        _print(console, "Commands in this group:")
-        _command_index(console, command, tokens, all_commands=False)
-        _print(console, f"For one command's options: prometheus help {' '.join(tokens)} COMMAND")
-        return True
-
-    arguments = [p for p in command.params if not _is_option(p)]
-    if arguments:
-        _print(console, "Arguments (* required):")
-        for argument in arguments:
-            suffix = " *" if argument.required else ""
-            _print(console, f"  {argument.name.upper()}{suffix}: {argument.help or 'Command argument.'}")
-    options = [p for p in command.params if _is_option(p) and p.name != "help"]
-    if options:
-        _print(console, "Options (* required):")
-        for option in sorted(options, key=lambda p: not p.required):
-            flag = next((opt for opt in option.opts if opt.startswith("--")), option.opts[0])
-            suffix = " *" if option.required else ""
-            _print(console, f"  {flag}{suffix}: {getattr(option, 'help', None) or 'No description provided.'}")
-    _print(console, "Example (replace placeholders and sample paths):")
-    _print(console, f"  {example_for(tokens, command)}")
-    if tokens in MORE_EXAMPLES:
-        _print(console, "Saved HTML example (replace source details):")
-        for example in MORE_EXAMPLES[tokens]:
-            _print(console, f"  {example}")
-    if tokens in NOTES:
-        _print(console, f"How to use it: {NOTES[tokens]}")
-    _print(console, f"Built-in option help: prometheus {' '.join(tokens)} --help")
+        ctx = typer.Context(command, info_name=token, parent=ctx)
+    typer.echo(command.get_help(ctx), color=ctx.color)
     return True

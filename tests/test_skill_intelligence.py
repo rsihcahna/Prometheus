@@ -494,3 +494,57 @@ def test_public_cli_failure_is_valid_json_and_keeps_stopped_assessment_unchanged
     assert result.exit_code == 2
     payload = json.loads(result.output)
     assert payload["status"] == "failed" and payload["execution_authorized"] is False
+
+
+def test_audit_flags_a_catalog_that_shares_one_observation_set():
+    from types import SimpleNamespace
+
+    from prometheus.skill_ops.audit import _undiscriminating_groups, audit_catalog
+
+    def skill(skill_id, observations):
+        return SimpleNamespace(
+            skill_id=skill_id,
+            metadata=SimpleNamespace(
+                intelligence=SimpleNamespace(
+                    review_status="author_reviewed",
+                    relevant_observations=tuple(observations),
+                )
+            ),
+        )
+
+    flooded = [skill(name, ("input_parameter",)) for name in ("a", "b", "c", "d")]
+    assert _undiscriminating_groups(flooded) == [["a", "b", "c", "d"]]
+
+    distinct = [
+        skill("xss", ("input_parameter", "html_response")),
+        skill("sql-injection", ("input_parameter", "sql_context")),
+        skill("idor", ("api_endpoint", "object_path")),
+        skill("ssrf", ("url_parameter",)),
+    ]
+    assert _undiscriminating_groups(distinct) == []
+    assert audit_catalog("skills")["undiscriminating_reviewed_skills"] == 0
+
+
+def test_audit_names_skills_no_automatic_rule_can_select():
+    from types import SimpleNamespace
+
+    from prometheus.skill_ops.audit import _never_auto_selectable, audit_catalog
+
+    def skill(skill_id, manual_only):
+        return SimpleNamespace(
+            skill_id=skill_id,
+            selection=SimpleNamespace(manual_only=manual_only),
+        )
+
+    skills = [skill("manual-one", True), skill("auto-one", False), skill("manual-two", True)]
+    assert _never_auto_selectable(skills) == ["manual-one", "manual-two"]
+    assert _never_auto_selectable([skill("auto-one", False)]) == []
+
+    report = audit_catalog("skills")
+    manual_rows = sorted(row["skill_id"] for row in report["skills"] if row["selection_status"] == "manual_only")
+    assert report["never_auto_selectable_skills"] == manual_rows
+    assert report["never_auto_selectable_count"] == report["manual_only"] == len(manual_rows)
+    # The key judges the indicator-rule path only; advisory selection is separate.
+    limitation = " ".join(report["limitations"])
+    assert "no automatic indicator rule can select them" in limitation
+    assert "Advisory target-skill selection is a separate path" in limitation

@@ -73,6 +73,16 @@ CONTRACTS = {
             "Depth/rate flags do not prove request count, path or egress containment; no headless/forms.",
         ),
         NativeContract(
+            "gau",
+            "gau_history_v1",
+            "root_domain",
+            "passive_collection",
+            ("--providers",),
+            "Queries third-party web archives with the supplied domain. Installed invocation/output "
+            "contract unverified; historical URLs are observations, not live endpoints.",
+            output_format="lines",
+        ),
+        NativeContract(
             "wafw00f",
             "wafw00f_observation_v1",
             "http_url",
@@ -139,7 +149,7 @@ def _probe_version_help(tool: str, executable: str):
                 for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME")
             }
         )
-        version_args = ["--version"] if tool == "wafw00f" else ["-version", "-duc"]
+        version_args = ["--version"] if tool in {"wafw00f", "gau"} else ["-version", "-duc"]
         result = run_process(
             executable, version_args, timeout_seconds=5, cwd=directory, maximum_output_bytes=65536, environment=env
         )
@@ -149,7 +159,7 @@ def _probe_version_help(tool: str, executable: str):
         ):
             help_result = run_process(
                 executable,
-                ["--help"] if tool == "wafw00f" else ["-h", "-duc"],
+                ["--help"] if tool in {"wafw00f", "gau"} else ["-h", "-duc"],
                 timeout_seconds=5,
                 cwd=directory,
                 maximum_output_bytes=65536,
@@ -291,6 +301,8 @@ def build_arguments(tool: str, arguments: dict, *, input_file: Path | None = Non
         if input_file is None or not input_file.is_absolute():
             raise ValueError("DNSx requires an adapter-owned temporary input file")
         return ("-l", str(input_file), "-json", "-a", "-aaaa", "-cname", "-t", "1", "-rl", "1", "-retry", "1", "-duc")
+    if tool == "gau":
+        return (target, "--providers", "wayback,commoncrawl,otx,urlscan")
     if tool == "httpx":
         return (
             "-u",

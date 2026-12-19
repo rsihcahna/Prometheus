@@ -49,7 +49,7 @@ prometheus = "prometheus.cli:run"
 where = ["src"]
 
 [tool.setuptools.package-data]
-prometheus = ["defaults/*.yaml"]
+prometheus = ["defaults/*.yaml", "web_assets/*.html", "web_assets/*.css", "web_assets/*.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

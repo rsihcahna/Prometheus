@@ -54,6 +54,23 @@ def _same_body(a: Observation | None, b: Observation | None) -> bool:
     return bool(a and b and a.body and b.body and a.body.strip() == b.body.strip())
 
 
+def _equivalent(a: Observation | None, b: Observation | None) -> bool:
+    """Two completed responses agree on status and body text."""
+    return bool(a and b and a.ok and b.ok and a.status == b.status and a.body.strip() == b.body.strip())
+
+
+def _markup_state(observation: Observation | None, markup: str) -> str | None:
+    """Classify how a harmless markup marker appears: 'raw', 'encoded' or None."""
+    if not markup or observation is None or observation.ok is False:
+        return None
+    if markup in observation.body:
+        return "raw"
+    encoded = markup.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    if encoded != markup and encoded in observation.body:
+        return "encoded"
+    return None
+
+
 _ERROR_PATTERNS = {
     "nosql-injection": re.compile(
         r"mongo(?:server)?error|bson|castto(?:objectid|string)|\$where|unknown operator", re.I
@@ -67,6 +84,13 @@ _STACK_PATTERNS = re.compile(
     r"sqlstate|ora-\d{4,5}|you have an error in your sql syntax|"
     r"/(?:var|home|usr|app|srv)/[\w./-]+|"
     r"werkzeug|django|laravel|node_modules)",
+    re.I,
+)
+
+_PATH_ONLY_PATTERN = re.compile(r"/(?:var|home|usr|app|srv)/[\w./-]+", re.I)
+
+_ERROR_CONTEXT_PATTERN = re.compile(
+    r"traceback|stack trace|sqlstate|ora-\d|sql syntax|werkzeug|django|laravel|node_modules|exception",
     re.I,
 )
 
@@ -113,16 +137,53 @@ def _reflection_eval(contract, context, observations, requests) -> Evaluation:
     value = _request_value(requests[0], context.parameter) if requests else ""
     if probe.callback_hits:
         return "vulnerable", "high", "the payload triggered the operator callback, proving execution"
+
+    markup_request = next((item for item in requests if item.label == "markup"), None)
+    if markup_request is not None:
+        markup = _request_value(markup_request, context.parameter)
+        markup_obs = _obs(observations, "markup")
+        state = _markup_state(markup_obs, markup)
+        if state == "raw":
+            content_type = markup_obs.header("content-type").casefold() if markup_obs else ""
+            if content_type and "html" not in content_type:
+                return (
+                    "inconclusive",
+                    "low",
+                    "harmless markup was reflected, but the response is not HTML; the execution context is unproven",
+                )
+            return (
+                "vulnerable",
+                "medium",
+                "harmless HTML markup was reflected without encoding; the response does not escape angle "
+                "brackets, so attacker markup would be parsed. Script execution was not attempted; confirm "
+                "the exact output context before reporting.",
+            )
+        if state == "encoded":
+            return "not_vulnerable", "high", "the harmless markup was HTML-encoded in the response"
+        return (
+            "inconclusive",
+            "low",
+            "the harmless markup was not reflected; stored, DOM-based or deferred reflection cannot be excluded",
+        )
+
     if value and value in probe.body:
         executable = bool(re.search(r"<[a-zA-Z]|on(?:error|load)\s*=", value))
         if executable:
             return "vulnerable", "medium", "the executable payload is reflected unencoded in the response"
         if "INERT_MARKER_" in value:
-            return "inconclusive", "low", "the inert marker is reflected but execution is not proven"
+            return (
+                "inconclusive",
+                "low",
+                "the inert marker is reflected but no markup probe established the output context",
+            )
         return "vulnerable", "low", "the supplied value is reflected unencoded"
     if value and (value.replace("<", "&lt;").replace(">", "&gt;") in probe.body):
         return "not_vulnerable", "high", "the payload is HTML-encoded in the response"
-    return "not_vulnerable", "medium", "the supplied value is not reflected in the response"
+    return (
+        "inconclusive",
+        "low",
+        "the supplied value was not reflected in this response; stored or deferred reflection cannot be excluded",
+    )
 
 
 def _template_eval(contract, context, observations, requests) -> Evaluation:
@@ -168,7 +229,26 @@ def _syntax_eval(contract, context, observations, requests) -> Evaluation:
             and not pattern.search(control.body)
         ):
             return "vulnerable", "high", "a parser error new to the probe response was observed"
-    if probe.status != baseline.status and probe.status >= 500 and baseline.status < 500:
+    if contract.skill_id == "sql-injection":
+        true_obs = _obs(observations, "true")
+        false_obs = _obs(observations, "false")
+        if true_obs is not None and false_obs is not None and true_obs.ok and false_obs.ok:
+            true_matches = _equivalent(true_obs, baseline) or _equivalent(true_obs, control)
+            false_matches = _equivalent(false_obs, baseline) or _equivalent(false_obs, control)
+            if not _equivalent(true_obs, false_obs) and true_matches and not false_matches:
+                return (
+                    "vulnerable",
+                    "medium",
+                    "the true-condition probe matched the baseline while the false-condition probe did not; "
+                    "the value appears to change SQL logic",
+                )
+    if (
+        probe.status is not None
+        and baseline.status is not None
+        and probe.status != baseline.status
+        and probe.status >= 500
+        and baseline.status < 500
+    ):
         return "vulnerable", "medium", "the probe produced a server error the baseline did not"
     if _same_body(baseline, probe) and _same_body(control, probe):
         return "not_vulnerable", "medium", "baseline, control and probe responses are equivalent"
@@ -221,12 +301,17 @@ def _authz_pair_eval(contract, context, observations, requests) -> Evaluation:
         return "inconclusive", "low", "the cross-account request did not complete"
     if owner_b is None or owner_b.error:
         return "inconclusive", "low", "the victim-owner baseline did not complete"
-    exposed = (
-        cross_a.success
-        and owner_b.success
-        and (_same_body(cross_a, owner_b) or (owner_a is not None and not _same_body(cross_a, owner_a)))
+    # A successful status alone does not show that the other identity received
+    # the object: soft-404 pages, redirects to a landing page and generic error
+    # pages all return 2xx. Require the victim-owner response body.
+    exposed = cross_a.success and owner_b.success and _same_body(cross_a, owner_b)
+    reverse = (
+        cross_b is not None
+        and cross_b.success
+        and owner_a is not None
+        and owner_a.success
+        and _same_body(cross_b, owner_a)
     )
-    reverse = cross_b is not None and cross_b.success and owner_a is not None and owner_a.success
     if exposed or reverse:
         return "vulnerable", "high", "one identity received another identity's object response"
     if cross_a.denied or (cross_b is not None and cross_b.denied):
@@ -245,8 +330,27 @@ def _auth_reject_eval(contract, context, observations, requests) -> Evaluation:
             return "inconclusive", "low", "the reset-token probe did not complete"
         body = reset.body.casefold()
         rejected_copy = ("invalid", "expired", "not found", "unknown token", "error", "denied")
-        if reset.success and not any(word in body for word in rejected_copy):
-            return "vulnerable", "medium", "the reset endpoint accepted a token it should reject"
+        # Many reset endpoints return a generic 200 page for every token. Only
+        # copy that shows the token was accepted (a password form or a changed
+        # password) proves acceptance.
+        accepted_copy = (
+            "new password",
+            "confirm password",
+            "change password",
+            "password changed",
+            "password updated",
+            "password reset",
+        )
+        if reset.success:
+            if any(word in body for word in rejected_copy):
+                return "not_vulnerable", "high", "the reset endpoint rejected the invalid token"
+            if any(word in body for word in accepted_copy):
+                return "vulnerable", "medium", "the reset endpoint accepted a token it should reject"
+            return (
+                "inconclusive",
+                "low",
+                "the reset endpoint returned success without evidence that it accepted the token",
+            )
         if reset.denied or any(word in body for word in rejected_copy):
             return "not_vulnerable", "high", "the reset endpoint rejected the invalid token"
         return "inconclusive", "low", "the reset-token response is ambiguous"
@@ -285,6 +389,14 @@ def _csrf_eval(contract, context, observations, requests) -> Evaluation:
     probe = _obs(observations, "no_token")
     if probe is None or probe.error or probe.status is None:
         return "inconclusive", "low", "the tokenless state-change request did not complete"
+    body = probe.body.casefold()
+    # Some frameworks refuse with a 200 status and an error page. A token name
+    # alone is not enough, because a success page can carry a token for the
+    # next form; the page must also carry a refusal word.
+    if any(name in body for name in ("csrf", "anti-forgery", "xsrf")) and any(
+        word in body for word in ("invalid", "missing", "failed", "required", "expired", "forbidden", "denied")
+    ):
+        return "not_vulnerable", "high", "the state-changing request was refused without a valid anti-CSRF token"
     if probe.success:
         return "vulnerable", "high", "the state-changing request succeeded without an anti-CSRF token"
     if probe.denied:
@@ -297,8 +409,10 @@ def _mass_assignment_eval(contract, context, observations, requests) -> Evaluati
     readback = _obs(observations, "readback")
     if update is None or update.error or update.status is None:
         return "inconclusive", "low", "the field-injection update did not complete"
-    if not update.success:
+    if update.denied or update.status in {400, 409, 422}:
         return "not_vulnerable", "high", "the update carrying a non-editable field was rejected"
+    if not update.success:
+        return "inconclusive", "low", "the update failed without a clear rejection of the non-editable field"
     if readback is not None and "prometheus-probe" in readback.body:
         return "vulnerable", "high", "the non-editable field was persisted and read back"
     if "prometheus-probe" in update.body:
@@ -333,6 +447,10 @@ def _redirect_eval(contract, context, observations, requests) -> Evaluation:
         location_host = urlsplit(location).hostname or ""
         if target_host and (location_host == target_host or target_host in location):
             return "vulnerable", "high", "the Location header points at the supplied external destination"
+        # A protocol-relative value such as //evil.example.com is external even
+        # though it starts with a slash.
+        if location.startswith("//"):
+            return "not_vulnerable", "medium", "the redirect target is not the supplied external host"
         if location.startswith("/") or not location_host:
             return "not_vulnerable", "high", "the redirect was rewritten to a relative in-scope path"
         return "not_vulnerable", "medium", "the redirect target is not the supplied external host"
@@ -342,6 +460,14 @@ def _redirect_eval(contract, context, observations, requests) -> Evaluation:
 
 
 def _cors_eval(contract, context, observations, requests) -> Evaluation:
+    if not any(item.ok for item in observations):
+        return "inconclusive", "low", "the CORS observations did not complete"
+    if len(observations) != len(requests):
+        return (
+            "inconclusive",
+            "low",
+            "the CORS origin pair is incomplete; a missing observation cannot clear or confirm",
+        )
     for observation, request in zip(observations, requests, strict=True):
         origin = next((value for name, value in request.headers if name.casefold() == "origin"), "")
         allow_origin = observation.header("access-control-allow-origin")
@@ -369,19 +495,41 @@ def _frame_eval(contract, context, observations, requests) -> Evaluation:
     return "vulnerable", "medium", "no X-Frame-Options or CSP frame-ancestors directive was observed"
 
 
+def _cache_hit(observation: Observation) -> bool:
+    """A cache indicator that shows this response came from a stored entry."""
+    x_cache = observation.header("x-cache").casefold()
+    age = observation.header("age").strip()
+    return "hit" in x_cache or (age.isdigit() and int(age) > 0)
+
+
 def _cache_key_eval(contract, context, observations, requests) -> Evaluation:
     baseline = _obs(observations, "baseline")
     variant = _obs(observations, "variant")
-    if baseline is None or variant is None or variant.error:
+    direct = _obs(observations, "variant_direct")
+    if baseline is None or variant is None or direct is None or not baseline.ok or not variant.ok or not direct.ok:
         return "inconclusive", "low", "the cache comparison did not complete"
-    cache_marker = (
-        variant.header("x-cache") + baseline.header("x-cache") + variant.header("age") + baseline.header("age")
-    ).casefold()
-    if not cache_marker:
+    if not (variant.header("x-cache") or variant.header("age")):
         return "inconclusive", "low", "no cache indicator was present, so cache-key behaviour is unproven"
-    if baseline.body != variant.body:
-        return "vulnerable", "medium", "the cache served different content for a changed, unkeyed component"
-    return "not_vulnerable", "high", "the cached response did not vary with the unkeyed component"
+    if not _cache_hit(variant):
+        return "inconclusive", "low", "the changed request was not served from the cache"
+    # A cache reusing the baseline entry is only deceptive if the changed
+    # component would have changed the response. The bypass fetch shows that:
+    # when it equals the baseline, the application ignores the component and
+    # reuse is the correct behaviour, not an omitted cache key.
+    if _same_body(direct, baseline):
+        return (
+            "not_vulnerable",
+            "high",
+            "the changed component does not affect the response, so the reused cache entry is correct",
+        )
+    if _same_body(baseline, variant):
+        return (
+            "vulnerable",
+            "medium",
+            "the cache served the baseline response for a component that changes the bypass response; the "
+            "component is not part of the cache key",
+        )
+    return "not_vulnerable", "high", "the cache kept a separate entry for the changed component"
 
 
 def _cache_poison_eval(contract, context, observations, requests) -> Evaluation:
@@ -389,7 +537,8 @@ def _cache_poison_eval(contract, context, observations, requests) -> Evaluation:
     if clean is None or clean.error:
         return "inconclusive", "low", "the clean cache follow-up did not complete"
     marker = context.fixture_marker
-    token = re.search(r"prometheus-[0-9a-f]+", observations[0].body) if observations else None
+    poison = _obs(observations, "poison")
+    token = re.search(r"prometheus-[0-9a-f]+", poison.body) if poison is not None else None
     if (marker and marker in clean.body) or (token and token.group(0) in clean.body):
         return "vulnerable", "high", "the unkeyed marker was served to a clean follow-up request"
     cache_indicator = (clean.header("x-cache") + clean.header("age")).casefold()
@@ -399,6 +548,8 @@ def _cache_poison_eval(contract, context, observations, requests) -> Evaluation:
 
 
 def _host_header_eval(contract, context, observations, requests) -> Evaluation:
+    if not any(item.ok for item in observations):
+        return "inconclusive", "low", "the host-header observations did not complete"
     for observation in observations:
         if observation.error:
             continue
@@ -431,13 +582,32 @@ def _header_split_eval(contract, context, observations, requests) -> Evaluation:
 
 def _inclusion_eval(contract, context, observations, requests) -> Evaluation:
     marker = context.fixture_marker
+    # A path-like probe value that appears verbatim in the body means the input
+    # was reflected, not resolved to a file. The marker is part of that value.
+    reflected_values = {
+        value
+        for request in requests
+        if request.label != "baseline"
+        for value in (_request_value(request, context.parameter),)
+        if value and ("/" in value or "\\" in value)
+    }
+    if not any(item.ok for item in observations):
+        return "inconclusive", "low", "the traversal observations did not complete"
     for observation in observations:
         if observation.error:
             continue
         if marker and marker in observation.body:
+            if any(value in observation.body for value in reflected_values):
+                return (
+                    "inconclusive",
+                    "low",
+                    "the traversal value was reflected in the response; the marker does not prove file inclusion",
+                )
             return "vulnerable", "high", "the traversal marker resolved to the fixture content"
     probe = _obs(observations, "probe")
-    if probe is not None and probe.status in {400, 401, 403, 404}:
+    if probe is None or probe.status is None:
+        return "inconclusive", "low", "the traversal probe did not complete"
+    if probe.status in {400, 401, 403, 404}:
         return "not_vulnerable", "high", "the traversal attempt was rejected"
     return "not_vulnerable", "medium", "no file outside the intended set was returned"
 
@@ -468,10 +638,10 @@ def _race_eval(contract, context, observations, requests) -> Evaluation:
     if len(observations) < 2:
         return "inconclusive", "low", "the race pair did not produce two observations"
     successes = [item for item in observations if item.success]
-    denied = [item for item in observations if item.denied]
+    refused = [item for item in observations if item.denied or item.status in {400, 409, 422}]
     if len(successes) == 2:
         return "vulnerable", "high", "both concurrent requests satisfied the one-time rule"
-    if denied:
+    if refused:
         return "not_vulnerable", "high", "one concurrent request was refused"
     return "inconclusive", "low", "the concurrent responses are ambiguous"
 
@@ -510,21 +680,47 @@ def _amplification_eval(contract, context, observations, requests) -> Evaluation
 
 
 def _api_inventory_eval(contract, context, observations, requests) -> Evaluation:
-    for observation in observations:
+    soft_404 = _obs(observations, "soft_404")
+    if soft_404 is None or not soft_404.ok:
+        return "inconclusive", "low", "the soft-404 baseline did not complete"
+    routes = [item for item in observations if item.label != "soft_404"]
+    if not routes:
+        return "inconclusive", "low", "no undocumented route was supplied"
+    for observation in routes:
         if observation.error:
             continue
-        if observation.success and observation.body.strip():
-            return "vulnerable", "medium", "an undocumented route returned content; confirm it is not intended public"
-    if observations and all(item.status in {401, 403, 404} for item in observations):
+        if observation.success and observation.body.strip() and not _same_body(observation, soft_404):
+            return (
+                "vulnerable",
+                "medium",
+                "an undocumented route returned content that differs from the soft-404 baseline; confirm it is "
+                "not intended public",
+            )
+    if all(item.status in {401, 403, 404} for item in routes):
         return "not_vulnerable", "high", "every undocumented route was denied or absent"
     return "inconclusive", "low", "no undocumented route was confirmed reachable"
+
+
+_CREDENTIAL_FIELD = re.compile(
+    r'"(?:password|passwordHash|passwd|apiKey|api_key|secret|clientSecret|ssn|creditCard|mfaSecret)"\s*:\s*"[^"]+"'
+)
 
 
 def _graphql_eval(contract, context, observations, requests) -> Evaluation:
     introspection = _obs(observations, "introspection")
     sensitive = _obs(observations, "sensitive")
-    if sensitive is not None and sensitive.success and re.search(r'"data"\s*:\s*\{', sensitive.body):
-        return "vulnerable", "high", "a sensitive field or mutation was returned to the test identity"
+    if sensitive is not None and sensitive.success:
+        # The planned query is `viewer`: the caller's own identity. Returning the
+        # caller's own email or role is normal, so it is only a finding when the
+        # operator declared the field sensitive or when a credential-class field
+        # is present.
+        declared = context.expected_field
+        if declared:
+            pattern = re.compile(rf'"{re.escape(declared)}"\s*:\s*"[^"]+"')
+            if pattern.search(sensitive.body):
+                return "vulnerable", "high", f"the operator-declared sensitive field {declared!r} was returned"
+        if _CREDENTIAL_FIELD.search(sensitive.body):
+            return "vulnerable", "high", "a credential-class field was returned to the test identity"
     if introspection is not None and introspection.success and "__schema" in introspection.body:
         return "vulnerable", "medium", "introspection exposes the schema to the caller"
     if observations and all(item.denied or (item.status or 0) == 400 for item in observations):
@@ -563,15 +759,24 @@ def _source_trace_eval(contract, context, observations, requests) -> Evaluation:
     sink = re.search(sink_patterns.get(contract.skill_id, r"."), source, re.I)
     if sink is None:
         return "not_vulnerable", "medium", "the supplied source contains no sink for this class"
+    nearby = source[max(0, sink.start() - 400) : sink.end() + 400]
     sanitizer = re.search(
         r"encodeURIComponent|sanitize|escapeHtml|DOMPurify|allowlist|isSafe|validate",
-        source[max(0, sink.start() - 400) : sink.end() + 400],
+        nearby,
         re.I,
     )
     if sanitizer:
         return "not_vulnerable", "medium", "the sink is guarded by an allowlist or encoder nearby"
-    if parameter and parameter in source:
-        return "vulnerable", "medium", "a request-controlled value reaches the sink without a guard"
+    # The parameter must reach the sink. A parameter name that appears elsewhere
+    # in the file (a query-string parser, a log line, a single-letter variable)
+    # is not a tainted path. Require an identifier match in the statements
+    # around the sink, not merely somewhere in the excerpt.
+    if parameter:
+        sink_line = source.count("\n", 0, sink.start())
+        lines = source.splitlines()
+        local = "\n".join(lines[max(0, sink_line - 1) : sink_line + 2])
+        if re.search(rf"(?<![A-Za-z0-9_$]){re.escape(parameter)}(?![A-Za-z0-9_$])", local):
+            return "vulnerable", "medium", "a request-controlled value reaches the sink without a guard"
     return "inconclusive", "low", "a sink exists but the tainted input path is not visible in the excerpt"
 
 
@@ -590,9 +795,17 @@ def _error_eval(contract, context, observations, requests) -> Evaluation:
     probe = _first(observations)
     if probe is None or probe.error or probe.status is None:
         return "inconclusive", "low", "the malformed-input probe did not complete"
-    match = _STACK_PATTERNS.search(probe.body)
-    if match:
-        return "vulnerable", "high", f"the error response disclosed internals: {match.group(0)[:60]!r}"
+    error_status = probe.status >= 400
+    for match in _STACK_PATTERNS.finditer(probe.body):
+        token = match.group(0)
+        # A normal page often links to paths such as /app/main.js. That is not
+        # error disclosure unless the response is an error or names an
+        # exception, trace or framework diagnostic.
+        if not error_status and _PATH_ONLY_PATTERN.fullmatch(token) and not _ERROR_CONTEXT_PATTERN.search(probe.body):
+            continue
+        return "vulnerable", "high", f"the error response disclosed internals: {token[:60]!r}"
+    if not error_status:
+        return "not_vulnerable", "medium", "the malformed input did not produce an error response"
     return "not_vulnerable", "medium", "the error response disclosed no internal implementation detail"
 
 
@@ -631,9 +844,20 @@ def _exposure_eval(contract, context, observations, requests) -> Evaluation:
 def _crypto_eval(contract, context, observations, requests) -> Evaluation:
     probe = _first(observations)
     source = context.source_text or ""
-    weak = re.search(r"\b(?:md5|sha1|des|rc4|random\.random)\b", source, re.I)
+    weak = re.search(r"\b(?:md5|sha1|des|rc4)\b", source, re.I)
     if weak:
         return "vulnerable", "high", f"the source uses a weak primitive: {weak.group(0)}"
+    random_use = re.search(r"\brandom\.random\b", source, re.I)
+    if random_use:
+        # A non-cryptographic PRNG is only a finding when it feeds a security
+        # value. Jitter, sampling and animation offsets are not weak crypto.
+        window = source[max(0, random_use.start() - 200) : random_use.end() + 200]
+        if re.search(
+            r"token|secret|password|passwd|salt|nonce|session|api[-_]?key|otp|reset|csrf|signature",
+            window,
+            re.I,
+        ):
+            return "vulnerable", "high", "the source uses a non-cryptographic random source for a security value"
     if source.strip():
         return "not_vulnerable", "medium", "no weak primitive was observed in the supplied source"
     if probe is not None and probe.success:

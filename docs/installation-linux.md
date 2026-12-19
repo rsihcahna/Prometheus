@@ -37,9 +37,47 @@ falling back to another installed copy of Prometheus.
 Keep the checkout as the working directory for ordinary commands so relative
 configuration, skills and artifact paths retain their existing meaning. Existing
 guides use the shorter `prometheus` command; for this source setup replace that
-prefix with `python3 run_prometheus.py`. No console command is installed globally.
+prefix with `python3 run_prometheus.py`, or install the persistent command below.
 An explicit `PROMETHEUS_HOME` changes application paths; use a prepared home with
 the required skills/configuration rather than pointing it at an empty directory.
+
+## Persistent command and optional Tab autocomplete
+
+Run once as the user who will use Prometheus:
+
+```sh
+python3 run_prometheus.py --install-command
+```
+
+This creates the executable source launcher `~/.local/bin/prometheus` and
+persists its PATH entry in `.profile`, `.bashrc` and `.zshrc`, preserving their
+existing contents. It refuses to overwrite a different existing launcher.
+Open a new terminal and run:
+
+```sh
+prometheus --help
+prometheus help
+prometheus help all
+```
+
+The first two commands show the same styled menu. `help all` shows styled
+command-family panels with descriptions and examples. `prometheus help GROUP
+COMMAND` and `prometheus GROUP COMMAND --help` show the same detailed help.
+The launcher uses this checkout and the interpreter that installed it; keep both
+in place. It runs from the checkout, so use absolute paths for files elsewhere.
+It installs for the current user: running the installer as root configures root.
+
+Tab autocomplete is a separate optional shell feature:
+
+```sh
+prometheus completion install zsh
+# Use bash instead if that is your shell.
+```
+
+This replaces the confusing root `--install-completion` flag, which never
+installed the application command. `prometheus completion show zsh` prints the
+autocomplete script for manual configuration; it performs no installation.
+See `prometheus completion --help` for supported shells and option details.
 
 Do not use `sudo pip` or `--break-system-packages` to work around a dependency
 error. Check the available OS package versions with `apt-cache policy`. Other

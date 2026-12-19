@@ -336,7 +336,9 @@ class TargetDossier(DossierContract):
                 payload[key] = payload[key][:-1]
         return payload
 
-    def to_markdown(self) -> str:
+    def to_markdown(self, *, pii_patterns: tuple[str, ...] = ()) -> str:
+        from prometheus.intelligence.interpretation import interpret_surfaces, render_surfaces
+
         lines = [
             f"# Target Intelligence Dossier ({self.run_id})",
             f"- Program: `{self.program_id}` | Scope: `{self.scope_hash[:12]}...`",
@@ -383,7 +385,9 @@ class TargetDossier(DossierContract):
         if self.processing_gaps:
             lines.append("\n## Incomplete or unsupported observations")
             lines.extend(f"- {gap.category}: {gap.detail}" for gap in self.processing_gaps[:15])
-        return "\n".join(lines)
+        lines.extend(("", render_surfaces(interpret_surfaces(self, pii_patterns=pii_patterns))))
+        text = "\n".join(lines)
+        return redact_sensitive_text(text, pii_patterns=pii_patterns) if pii_patterns else text
 
 
 def _clean_url(url: str) -> str:

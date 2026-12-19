@@ -88,6 +88,9 @@ class IntelligenceObservation(IntelligenceRecord):
     ordinal: int | None = Field(default=None, ge=0)
     action: Literal["navigation", "form_submission", "api_request", "observation"] = "observation"
     related_request_id: str | None = Field(default=None, max_length=200)
+    context_features: tuple[
+        Literal["credential_form", "upload_form", "sql_related_text", "nosql_related_text"], ...
+    ] = Field(default=(), max_length=4)
 
 
 class IntelligenceRelationship(IntelligenceRecord):

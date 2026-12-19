@@ -23,11 +23,45 @@ SECTIONS = (
 )
 
 
+_UNDISCRIMINATING_LIMIT = 3
+
+
+def _undiscriminating_groups(skills) -> list[list[str]]:
+    """Observation sets claimed by too many reviewed skills to separate them.
+
+    Pasting one advisory template into every file passes each per-file check
+    while destroying applicability: every reviewed entry matches the same page
+    and selection falls back to the alphabet. This flags that shape.
+    """
+    groups: dict[tuple[str, ...], list[str]] = {}
+    for skill in skills:
+        metadata = skill.metadata.intelligence
+        if metadata is None or metadata.review_status != "author_reviewed":
+            continue
+        groups.setdefault(tuple(sorted(metadata.relevant_observations)), []).append(skill.skill_id)
+    return sorted(sorted(ids) for ids in groups.values() if len(ids) > _UNDISCRIMINATING_LIMIT)
+
+
+def _never_auto_selectable(skills) -> list[str]:
+    """Skills no automatic indicator rule can select.
+
+    A manual-only skill declares no selection rules (the schema forbids
+    combining ``manual_only`` with any rule), so ``matches`` can never return
+    True for it. This judges only the indicator-rule path: advisory
+    target-skill selection for analysis guidance is a separate path that
+    considers the whole catalog and grants no execution authority, so a
+    manual-only skill listed here may still advise an analysis while never
+    being auto-selected for dispatch. The audit names them rather than
+    letting declared-rule coverage read as broader than it is.
+    """
+    return sorted(skill.skill_id for skill in skills if skill.selection.manual_only)
+
+
 def audit_catalog(directory: Path | str = "skills") -> dict:
     """Inventory every loaded file without contacting references or executing tools."""
     skills = SkillLoader(directory).load_all()
     rows = []
-    bodies = {}
+    bodies: dict[str, list[str]] = {}
     for skill in skills:
         metadata = skill.metadata.intelligence
         headings = {line[3:] for line in skill.instructions.splitlines() if line.startswith("## ")}
@@ -92,16 +126,24 @@ def audit_catalog(directory: Path | str = "skills") -> dict:
             }
         )
     for row in rows:
-        group = bodies[row["normalized_body_hash"]]
+        group = bodies[str(row["normalized_body_hash"])]
         row["duplicate_content_group"] = group if len(group) > 1 else []
+    undiscriminating = _undiscriminating_groups(skills)
+    never_selectable = _never_auto_selectable(skills)
     return {
         "skill_count": len(rows),
         "manual_only": sum(s.selection.manual_only for s in skills),
+        "never_auto_selectable_skills": never_selectable,
+        "never_auto_selectable_count": len(never_selectable),
         "author_reviewed_analysis_skills": sum(r["classification"] == "reviewed_analysis_only" for r in rows),
         "independently_reviewed_skills": 0,
+        "undiscriminating_metadata_groups": undiscriminating,
+        "undiscriminating_reviewed_skills": sum(len(group) for group in undiscriminating),
         "duplicate_full_body_groups": [g for g in bodies.values() if len(g) > 1],
         "limitations": [
             "Exact body comparison does not detect all semantic overlap.",
+            "One observation set shared by many reviewed skills is reported, not adjudicated.",
+            "never_auto_selectable_skills are manual-only: no automatic indicator rule can select them. Advisory target-skill selection is a separate path, grants no execution authority, and is not represented by this key.",
             "Section presence does not establish technical correctness.",
             "Capability registration does not establish installation, permission or successful execution.",
             "Existing OWASP references are retained; no new version-specific Top 10 classification is asserted.",
@@ -138,6 +180,14 @@ def render_audit(report: dict) -> str:
         "No identical complete normalized bodies were found."
         if not report["duplicate_full_body_groups"]
         else str(report["duplicate_full_body_groups"]),
+        "No group of reviewed skills shares one structured observation set."
+        if not report["undiscriminating_metadata_groups"]
+        else "Reviewed skills sharing one observation set, so selection cannot discriminate between them: "
+        + str(report["undiscriminating_metadata_groups"]),
+        "Every skill is reachable by an automatic indicator rule."
+        if not report["never_auto_selectable_skills"]
+        else "Manual-only skills that no automatic indicator rule can select: "
+        + str(report["never_auto_selectable_skills"]),
         "Common section headings and contract boilerplate intentionally overlap; semantic duplication still needs editorial adjudication.",
         "",
     ]

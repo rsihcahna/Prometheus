@@ -1,0 +1,7 @@
+{
+  "url": "http://app.example.test/login?q=ECHO_CANARY_42",
+  "method": "GET",
+  "body": "<!doctype html>\n<form action=\"/doLogin\" method=\"post\"><input name=\"uid\"><input type=\"password\" name=\"passw\"></form>\n<p>ECHO_CANARY_42</p>\n<a href=\"/admin/clients.xls\">Download</a>\n<a href=\"/backup.sql\">Archive</a>\n<a href=\"/swagger/index.html\">Docs</a>\n",
+  "headers": [["Content-Type", "text/html; charset=utf-8"], ["Set-Cookie", "JSESSIONID=synthetic-private-value; Path=/"]],
+  "headers_complete": true
+}

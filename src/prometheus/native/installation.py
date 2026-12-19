@@ -13,10 +13,12 @@ KALI_PACKAGES = {
     "dnsx": "dnsx",
     "httpx": "httpx-toolkit",
     "katana": "katana",
+    "gau": "gau",
     "wafw00f": "wafw00f",
 }
 UPSTREAM = {name: f"https://github.com/projectdiscovery/{name}" for name in KALI_PACKAGES}
 UPSTREAM["wafw00f"] = "https://github.com/EnableSecurity/wafw00f"
+UPSTREAM["gau"] = "https://github.com/lc/gau"
 
 
 @dataclass(frozen=True)

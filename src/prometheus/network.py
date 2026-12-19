@@ -51,12 +51,19 @@ class ClientStopped(RuntimeError):
 
 
 class AuthorizationDecision(Protocol):
-    """Duck-typed policy decision consumed by a verification probe."""
+    """Read-only policy decision consumed by a verification probe."""
 
-    allowed: bool
-    validator_id: str | None
-    method: str | None
-    target_url: str | None
+    @property
+    def allowed(self) -> bool: ...
+
+    @property
+    def validator_id(self) -> str | None: ...
+
+    @property
+    def method(self) -> str | None: ...
+
+    @property
+    def target_url(self) -> str | None: ...
 
 
 class ResponseTooLarge(RuntimeError):
@@ -572,6 +579,10 @@ class ScopeAwareClient:
             raise AuditLoggingUnavailable("request audit observer is required before network access")
         try:
             observer(event)
+        except RequestBudgetExceeded as exc:
+            if event.stage == "started":
+                raise
+            raise AuditLoggingUnavailable("request audit event could not be persisted; request blocked") from exc
         except Exception as exc:
             raise AuditLoggingUnavailable("request audit event could not be persisted; request blocked") from exc
 

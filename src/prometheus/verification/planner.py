@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
+from prometheus.verification.callback import probe_url
 from prometheus.verification.contracts import SkillContract
 from prometheus.verification.models import ProbeContext, ProbeRequest
 
@@ -80,15 +82,24 @@ def _json(payload: dict[str, object]) -> bytes:
 
 
 def _reflection(context: ProbeContext, contract: SkillContract) -> tuple[ProbeRequest, ...]:
+    """Text marker plus a harmless markup marker; never a script payload by default.
+
+    The markup marker is an unknown custom element. It cannot execute, and it
+    makes encoding observable: a raw reflection means the response does not
+    escape angle brackets, an encoded reflection means it does.
+    """
     token = _token(context, "xss")
     if context.extra.get("active_xss") == "1":
         if context.callback is not None:
-            payload = f'"><img src=x onerror=fetch("{_callback_base(context)}/{token}")>'
+            payload = f'"><img src=x onerror=fetch("{probe_url(context.callback)}")>'
         else:
             payload = '"><img src=x onerror=alert(1)>'
-    else:
-        payload = f"INERT_MARKER_{token.upper()}"
-    return (_request(context, "probe", value=payload),)
+        return (_request(context, "probe", value=payload),)
+    marker = f"INERT_MARKER_{token.upper()}"
+    return (
+        _request(context, "probe", value=marker),
+        _request(context, "markup", value=f"<prometheus-inert>{marker}</prometheus-inert>"),
+    )
 
 
 def _template_eval(context: ProbeContext, contract: SkillContract) -> tuple[ProbeRequest, ...]:
@@ -100,7 +111,15 @@ def _template_eval(context: ProbeContext, contract: SkillContract) -> tuple[Prob
 
 
 _SYNTAX_PROBES = {
-    "sql-injection": ("SAFE_SQLI_A", "SAFE_SQLI_A_control", "SAFE_SQLI_A'"),
+    # Baseline, control, syntax probe, then a true/false condition pair for
+    # non-destructive boolean-blind comparison.
+    "sql-injection": (
+        "SAFE_SQLI_A",
+        "SAFE_SQLI_A_control",
+        "SAFE_SQLI_A'",
+        "SAFE_SQLI_A' AND '1'='1",
+        "SAFE_SQLI_A' AND '1'='2",
+    ),
     "nosql-injection": ("SAFE_NOSQL_A", "SAFE_NOSQL_B", "SAFE_NOSQL_A[$ne]"),
     "ldap-injection": ("SAFE_LDAP_A", "SAFE_LDAP_B", "SAFE_LDAP_A*"),
     "xpath-injection": ("SAFE_XPATH_A", "SAFE_XPATH_B", "SAFE_XPATH_A' or '1'='1"),
@@ -108,7 +127,17 @@ _SYNTAX_PROBES = {
 
 
 def _syntax_diff(context: ProbeContext, contract: SkillContract) -> tuple[ProbeRequest, ...]:
-    baseline, control, probe = _SYNTAX_PROBES[contract.skill_id]
+    values = _SYNTAX_PROBES[contract.skill_id]
+    if contract.skill_id == "sql-injection":
+        baseline, control, probe, true_value, false_value = values
+        return (
+            _request(context, "baseline", value=baseline),
+            _request(context, "control", value=control),
+            _request(context, "probe", value=probe),
+            _request(context, "true", value=true_value),
+            _request(context, "false", value=false_value),
+        )
+    baseline, control, probe = values
     return (
         _request(context, "baseline", value=baseline),
         _request(context, "control", value=control),
@@ -215,9 +244,14 @@ def _frame(context: ProbeContext, contract: SkillContract) -> tuple[ProbeRequest
 def _cache_key(context: ProbeContext, contract: SkillContract) -> tuple[ProbeRequest, ...]:
     token = _token(context, "cache")
     variant = _with_param(context.target_url, "cache_probe", token)
+    # Do not send Cache-Control: no-cache on the variant. That header asks the
+    # cache to revalidate, so the response could never show a reused entry.
+    # The bypass fetch answers the prior question: does this component change
+    # the response at all? A reused entry only proves a bad key if it does.
     return (
         _request(context, "baseline"),
-        ProbeRequest("variant", "GET", variant, headers=(("Cache-Control", "no-cache"),)),
+        ProbeRequest("variant", "GET", variant),
+        ProbeRequest("variant_direct", "GET", variant, headers=(("Cache-Control", "no-cache"),)),
     )
 
 
@@ -304,15 +338,16 @@ def _type_confusion(context: ProbeContext, contract: SkillContract) -> tuple[Pro
 
 
 def _callback(context: ProbeContext, contract: SkillContract) -> tuple[ProbeRequest, ...]:
-    token = _token(context, "callback")
+    if context.callback is None:
+        raise ValueError("this probe requires an operator callback")
+    destination = probe_url(context.callback)
     if context.skill_id == "xxe":
         body = (
             '<?xml version="1.0" encoding="UTF-8"?>'
-            f'<!DOCTYPE safe [<!ENTITY probe SYSTEM "{_callback_base(context)}/{token}">]>'
+            f'<!DOCTYPE safe [<!ENTITY probe SYSTEM "{destination}">]>'
             "<safe>&probe;</safe>"
         ).encode()
         return (ProbeRequest("probe", "POST", context.target_url, body=body, content_type="application/xml"),)
-    destination = f"{_callback_base(context)}/{token}"
     return (_request(context, "probe", value=destination),)
 
 
@@ -352,14 +387,20 @@ def _amplification(context: ProbeContext, contract: SkillContract) -> tuple[Prob
 
 def _api_inventory(context: ProbeContext, contract: SkillContract) -> tuple[ProbeRequest, ...]:
     undocumented = tuple(route for route in context.observed_routes if route not in context.documented_routes)[:5]
-    return tuple(ProbeRequest(f"route_{index}", "GET", route) for index, route in enumerate(undocumented))
+    parts = urlsplit(context.target_url)
+    # A random path gives the soft-404 baseline. Many servers return a 200
+    # shell for every unknown path, so a 200 alone does not show a route.
+    soft_404 = urlunsplit((parts.scheme, parts.netloc, f"/prometheus-{_token(context, 'inventory')}-not-found", "", ""))
+    requests = [ProbeRequest("soft_404", "GET", soft_404)]
+    requests.extend(ProbeRequest(f"route_{index}", "GET", route) for index, route in enumerate(undocumented))
+    return tuple(requests)
 
 
 def _graphql(context: ProbeContext, contract: SkillContract) -> tuple[ProbeRequest, ...]:
-    introspection = {
+    introspection: dict[str, object] = {
         "query": "{ __schema { types { name } } }",
     }
-    sensitive = {
+    sensitive: dict[str, object] = {
         "query": "{ viewer { email role } }",
     }
     return (
@@ -448,10 +489,13 @@ def _jwt(context: ProbeContext, contract: SkillContract) -> tuple[ProbeRequest, 
 
 def _websocket(context: ProbeContext, contract: SkillContract) -> tuple[ProbeRequest, ...]:
     token = _token(context, "ws")
+    # RFC 6455 requires a base64-encoded 16-byte nonce. A non-base64 value makes
+    # a compliant server reject the handshake before it checks the origin.
+    key = base64.b64encode(hashlib.sha256(token.encode("ascii")).digest()[:16]).decode("ascii")
     headers = (
         ("Connection", "Upgrade"),
         ("Upgrade", "websocket"),
-        ("Sec-WebSocket-Key", f"prometheus-{token}"),
+        ("Sec-WebSocket-Key", key),
         ("Sec-WebSocket-Version", "13"),
         ("Origin", f"https://origin-{token}.example.com"),
     )

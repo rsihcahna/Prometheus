@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from prometheus.config import VerificationConfig
 from prometheus.network import RequestEvent, ScopeAwareClient
@@ -36,6 +38,26 @@ from prometheus.verification.planner import build_requests
 
 class VerificationError(RuntimeError):
     """Raised when a verification plan cannot be executed safely."""
+
+
+def _callback_marker_matches(callback: CallbackProfile, requests: tuple[ProbeRequest, ...]) -> bool:
+    """Require the observed marker to match one already-approved request field."""
+    try:
+        endpoint = callback_service.probe_url(callback)
+    except callback_service.CallbackConfigurationError:
+        return False
+    marker = re.compile(re.escape(endpoint) + r"(?=$|[\s\"'<>?&#])")
+    for request in requests:
+        fields = [request.url]
+        fields.extend(value for _, value in parse_qsl(urlsplit(request.url).query, keep_blank_values=True))
+        if request.body is not None:
+            text = request.body.decode("utf-8", errors="replace")
+            fields.append(text)
+            if request.content_type == "application/x-www-form-urlencoded":
+                fields.extend(value for _, value in parse_qsl(text, keep_blank_values=True))
+        if any(marker.search(value) for value in fields):
+            return True
+    return False
 
 
 class _Observer:
@@ -88,7 +110,12 @@ class VerificationEngine:
         missing = self._missing_inputs(contract, context)
         if missing:
             return self._blocked(contract, context, "required authorized input is missing", missing)
-        requests = build_requests(contract, context)
+        try:
+            requests = build_requests(contract, context)
+        except callback_service.CallbackOriginError:
+            return self._blocked(contract, context, "callback origin is not approved; absence is unprovable")
+        except callback_service.CallbackConfigurationError as exc:
+            return self._blocked(contract, context, f"invalid callback configuration: {exc}")
         if not requests and contract.kind not in {"source_trace", "source_sink"}:
             return self._blocked(contract, context, "the planner produced no request")
         if len(requests) > self.config.max_requests_per_skill:
@@ -96,6 +123,29 @@ class VerificationEngine:
         decisions = self._authorize_all(contract, context, requests)
         if isinstance(decisions, str):
             return self._blocked(contract, context, decisions)
+        if contract.kind == "callback" and context.callback is not None:
+            try:
+                approved_poll_url = callback_service._approved_poll_url(context.callback)
+            except callback_service.CallbackOriginError:
+                return self._blocked(contract, context, "callback poll origin is not approved; absence is unprovable")
+            except callback_service.CallbackConfigurationError as exc:
+                return self._blocked(contract, context, f"invalid callback configuration: {exc}")
+            if approved_poll_url is None:
+                return self._blocked(contract, context, "callback poll URL is required before absence can be observed")
+        callback_planned = contract.kind == "callback" or (
+            contract.validator_id == "inert_marker_xss_v1" and context.extra.get("active_xss") == "1"
+        )
+        if (
+            callback_planned
+            and context.callback is not None
+            and not _callback_marker_matches(context.callback, requests)
+        ):
+            return self._blocked(
+                contract,
+                context,
+                "planned callback marker does not match the poll correlation token; evidence is uncorrelated",
+                ("complete callback marker in the authorized request",),
+            )
 
         observer = _Observer()
         observations: list[Observation] = []
@@ -111,8 +161,19 @@ class VerificationEngine:
             concurrency_override=2 if contract.kind == "race" else None,
         )
         try:
-            for request, decision in zip(requests, decisions, strict=True):
-                observations.append(self._dispatch(client, contract, request, decision))
+            if contract.kind == "race" and len(requests) > 1:
+                # A race verdict needs both requests in flight at the same time;
+                # a serial loop would test replay, not concurrency. The client
+                # keeps its own locks, rate limit and request budget.
+                with ThreadPoolExecutor(max_workers=len(requests)) as pool:
+                    futures = [
+                        pool.submit(self._dispatch, client, contract, request, decision, context.identities)
+                        for request, decision in zip(requests, decisions, strict=True)
+                    ]
+                    observations = [future.result() for future in futures]
+            else:
+                for request, decision in zip(requests, decisions, strict=True):
+                    observations.append(self._dispatch(client, contract, request, decision, context.identities))
         finally:
             client.close()
 
@@ -140,14 +201,7 @@ class VerificationEngine:
                 )
 
         if contract.validator_id in CALLBACK_VALIDATORS and context.callback is not None:
-            callback_used = any(
-                context.callback.base_url in request.url
-                or (
-                    request.body is not None
-                    and context.callback.base_url in request.body.decode("utf-8", errors="replace")
-                )
-                for request in requests
-            )
+            callback_used = _callback_marker_matches(context.callback, requests)
             verified = False
             if contract.kind == "callback":
                 if not context.callback.poll_url:
@@ -163,15 +217,26 @@ class VerificationEngine:
                         context,
                         "the callback service did not record a self-check request; absence is unprovable",
                         ("reachable callback poll URL",),
+                        observations=tuple(observations),
                     )
                 verified = True
             elif callback_used and context.callback.poll_url:
                 verified = callback_service.self_check(context.callback)
             if callback_used and verified:
-                hits = callback_service.poll(context.callback)
-                observations = [
-                    replace(item, callback_hits=hits) if item.label == "probe" else item for item in observations
-                ]
+                try:
+                    hits = callback_service.poll_checked(context.callback)
+                except (callback_service.CallbackUnavailable, callback_service.CallbackConfigurationError):
+                    if contract.kind == "callback":
+                        return self._blocked(
+                            contract,
+                            context,
+                            "callback poll became unavailable after the self-check; absence is unprovable",
+                            observations=tuple(observations),
+                        )
+                else:
+                    observations = [
+                        replace(item, callback_hits=hits) if item.label == "probe" else item for item in observations
+                    ]
 
         outcome, confidence, rationale = evaluate(contract, context, tuple(observations), requests)
         return ProbeVerdict(
@@ -331,10 +396,14 @@ class VerificationEngine:
         contract: SkillContract,
         request: ProbeRequest,
         decision: VerificationDecision,
+        identities: tuple[Identity, ...],
     ) -> Observation:
         headers = list(request.headers)
         if request.identity:
-            identity = next((item for item in resolve_identities(self.config) if item.label == request.identity), None)
+            # Use the identities the caller resolved for this context. A plan
+            # can name an identity whose credentials are not re-read from the
+            # environment at dispatch time.
+            identity = next((item for item in identities if item.label == request.identity), None)
             if identity is None:
                 return Observation(request.label, None, {}, "", error="identity unavailable")
             headers.extend(identity.headers)
@@ -371,6 +440,8 @@ class VerificationEngine:
         context: ProbeContext,
         reason: str,
         missing: tuple[str, ...] = (),
+        *,
+        observations: tuple[Observation, ...] = (),
     ) -> ProbeVerdict:
         return ProbeVerdict(
             skill_id=context.skill_id,
@@ -379,4 +450,5 @@ class VerificationEngine:
             confidence="low",
             rationale=reason + (": " + ", ".join(missing) if missing else ""),
             missing_inputs=missing,
+            observations=observations,
         )

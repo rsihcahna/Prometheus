@@ -53,6 +53,35 @@ class EngagementResult:
     failed: bool
 
 
+def _bounded_planning_context(view, choices, gaps, *, knowledge, pii_patterns, dossier_ctx, bounds):
+    """Build the model context and drop choices until it fits the input budget.
+
+    Target intelligence must survive the trim. It is the only summary of
+    recorded responses and relationships that the planner can cite.
+    """
+    context = planning_context(
+        view,
+        choices,
+        gaps,
+        knowledge=knowledge,
+        pii_patterns=pii_patterns,
+        target_dossier=dossier_ctx,
+    )
+    context["remaining_limits"] = bounds
+    while len(json.dumps(context).encode()) > 60_000 and len(choices) > 1:
+        choices.pop()
+        context = planning_context(
+            view,
+            choices,
+            gaps + ["Additional choices deferred by context budget"],
+            knowledge=knowledge,
+            pii_patterns=pii_patterns,
+            target_dossier=dossier_ctx,
+        )
+        context["remaining_limits"] = bounds
+    return context
+
+
 class EngagementLoop:
     def __init__(
         self,
@@ -229,31 +258,21 @@ class EngagementLoop:
                     self.store.gap(run_id, "capability_registry", gap)
                 # Gap persistence is itself part of the state being proposed on.
                 view = self.store.read(run_id)
-                context = planning_context(
-                    view,
-                    choices,
-                    gaps,
-                    knowledge=knowledge,
-                    pii_patterns=self.app_config.redaction.pii_patterns,
-                    target_dossier=dossier_ctx,
-                )
                 bounds = {
                     "request_budget_remaining": remaining_requests,
                     "tool_calls_remaining": limits.maximum_tool_calls - calls,
                     "planning_iterations_remaining": limits.maximum_iterations - iterations,
                     "per_capability_used": dict(counts),
                 }
-                context["remaining_limits"] = bounds
-                while len(json.dumps(context).encode()) > 60_000 and len(choices) > 1:
-                    choices.pop()
-                    context = planning_context(
-                        view,
-                        choices,
-                        gaps + ["Additional choices deferred by context budget"],
-                        knowledge=knowledge,
-                        pii_patterns=self.app_config.redaction.pii_patterns,
-                    )
-                    context["remaining_limits"] = bounds
+                context = _bounded_planning_context(
+                    view,
+                    choices,
+                    gaps,
+                    knowledge=knowledge,
+                    pii_patterns=self.app_config.redaction.pii_patterns,
+                    dossier_ctx=dossier_ctx,
+                    bounds=bounds,
+                )
                 output_schema = proposal_response_schema(choices)
                 cycle_id = self.journal.begin(
                     run_id, view.state_hash, self.app_config.models.chat.primary, context, output_schema=output_schema

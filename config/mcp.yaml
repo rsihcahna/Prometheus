@@ -1,9 +1,9 @@
 # The Caido source is reviewed and release-pinned. Keep the server and capabilities
-# disabled until explicitly selected for a confirmed assessment.
+# available; execution still requires exact per-assessment policy allowlists.
 # Caido uses its local OAuth store. Forward only the loopback instance URL.
 servers:
   - name: caido_mcp
-    enabled: false
+    enabled: true
     source_url: https://github.com/c0tton-fluff/caido-mcp-server
     pinned_version: v4.4.0
     reviewed_source: true
@@ -46,7 +46,7 @@ servers:
         activity_class: passive_collection
         require_read_only_annotation: true
       caido_diff_responses:
-        enabled: false
+        enabled: true
         expected_schema_hash: 729274c626ee1a19bf2226d9a92f6fe0120e504ba00b394e18f7240bb9c64314
         activity_class: passive_collection
         require_read_only_annotation: true
@@ -56,20 +56,20 @@ servers:
         activity_class: passive_collection
         require_read_only_annotation: true
       caido_list_scopes:
-        enabled: false
+        enabled: true
         expected_schema_hash: 63695ecde7b98ecb50d6c45003e5c3473b50da1d21869752a6ac5824e48fe233
         activity_class: passive_collection
         require_read_only_annotation: true
       caido_list_findings:
-        enabled: false
+        enabled: true
         expected_schema_hash: 887bf8d02a42a3b27a8765a9cc1ff7346f9d89d66f86318ec17e3b2f965d5fb6
         activity_class: passive_collection
         require_read_only_annotation: true
-      # Pinned runtime-discovered v4.4.0 Replay schema. Tool remains disabled in
-      # the general profile; enable only for an operator-activated scoped run.
+      # Pinned runtime-discovered v4.4.0 Replay schema, available for scoped use.
+      # Execution requires an operator-activated policy with the exact tool allowed.
       # Current deterministic adapter accepts only bounded GET/HEAD requests.
       caido_send_request:
-        enabled: false
+        enabled: true
         expected_schema_hash: 402a6eb2d453db17a1eb71d9792c17687f9eb1d022beba19aabc853784f1ce42
         activity_class: active_validation
         target_argument: raw
@@ -77,7 +77,7 @@ servers:
         request_budget_cost: 1
 
   - name: hexstrike_mcp
-    enabled: false
+    enabled: true
     enabled_capability_groups:
       - monitoring
     source_url: https://github.com/0x4m4/hexstrike-ai
@@ -95,7 +95,7 @@ servers:
     timeout_seconds: 45
     maximum_result_bytes: 1000000
     # Runtime-discovered, schema-pinned monitoring capabilities only.
-    # Keep the parent server disabled in the general profile; enable only in
+    # Parent availability is enabled; execution requires authorization in
     # an operator-activated per-engagement policy with exact tool allowlists.
     tools:
       server_health:

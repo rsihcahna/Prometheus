@@ -47,6 +47,23 @@ def test_import_scope_evidence_duplicates_and_restart(tmp_path):
         assert len(EngagementStore(reopened, snapshot).read(run).observations) == count
 
 
+def test_gau_historical_import_admits_only_in_scope_urls(tmp_path):
+    db, snapshot, run, _ = _setup(tmp_path, individual_action_approval=False)
+    raw = b"https://app.example.test/legacy/item?id=secretvalue\nhttps://outside.invalid/x\n"
+    try:
+        result = import_native_output(
+            db, snapshot, run, "gau", raw, target="app.example.test", data_root=tmp_path / "evidence"
+        )
+        assert result.accepted == 1 and result.excluded == 1 and result.errors == 0
+        view = EngagementStore(db, snapshot).read(run)
+        assert any("legacy/item" in e["url"] for e in view.endpoints)
+        assert not any(e["url"].startswith("https://outside.invalid") for e in view.endpoints)
+        assert "secretvalue" not in json.dumps(view.observations)
+        assert result.status == "imported_unverified"
+    finally:
+        db.close()
+
+
 def test_import_rejects_scope_and_stopped_assessment(tmp_path):
     db, snapshot, run, _ = _setup(tmp_path)
     try:
@@ -70,7 +87,9 @@ def test_registry_does_not_grant_existing_policy_new_permissions(tmp_path, monke
         policy_hash = snapshot.policy_hash
         service = NativeReconService(db, snapshot, run, load_app_config().native_tools)
         choices, gaps = choices_for(EngagementStore(db, snapshot).refresh(run), snapshot, native_service=service)
-        assert not any(c.capability.startswith(("dnsx", "httpx", "subfinder", "katana", "wafw00f")) for c in choices)
+        assert not any(
+            c.capability.startswith(("dnsx", "httpx", "subfinder", "katana", "gau", "wafw00f")) for c in choices
+        )
         assert any("egress" in g for g in gaps)
         with pytest.raises(ValueError, match="unavailable"):
             service.execute("httpx", {"target": "https://app.example.test/"})
@@ -101,7 +120,7 @@ def test_native_cli_reports_optional_tools_without_raw_traceback():
 
 def test_defaults_preserve_optional_disabled_config():
     cfg = load_app_config().native_tools
-    assert not any(getattr(cfg, name).enabled for name in ("subfinder", "dnsx", "httpx", "katana", "wafw00f"))
+    assert not any(getattr(cfg, name).enabled for name in ("subfinder", "dnsx", "httpx", "katana", "gau", "wafw00f"))
 
 
 def test_dns_history_and_excluded_addresses_do_not_grant_targets(tmp_path):
@@ -130,7 +149,8 @@ def test_cli_json_inventory_is_machine_readable():
     result = CliRunner().invoke(app, ["native", "status", "--json"])
     assert result.exit_code == 0
     data = json.loads(result.output)
-    assert len(data) == 5 and all(not r["execution_available"] for r in data)
+    assert len(data) == 6 and all(not r["execution_available"] for r in data)
+    assert {row["tool"] for row in data} == {"subfinder", "dnsx", "httpx", "katana", "gau", "wafw00f"}
 
 
 def test_cli_import_actual_entrypoint_and_malformed_exit(tmp_path):

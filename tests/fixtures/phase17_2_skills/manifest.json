@@ -1,0 +1,17 @@
+{
+  "source": "Existing Git HEAD skill blobs, reconstructed with CRLF only where the saved database SHA-256 proves byte identity. No saved record, review status, or production skill is modified.",
+  "skills": {
+    "xss": {
+      "version": "0.2.0",
+      "sha256": "d454f7aa2972d7ecefc4269a2dd03f88ffacf88e010795aeaf316f57a98286a7",
+      "git_blob_sha256": "c4d0603be14181cdbcce99dc854c4d99af37a6aee4015ce6b1bff86699e1e815",
+      "archive_sha256": "ea0c7d575b93c5ec295e761f6addf1ab944a26c782082aa8d870daa4e3231945"
+    },
+    "security-misconfiguration": {
+      "version": "0.2.0",
+      "sha256": "ba8f8de0fc96a6ad05548cb0113dcaec2184d7323b6d5170fb77a91f23a54c7c",
+      "git_blob_sha256": "c3b7d9b1e536ea334a1269c8522cf7f7cb71a7a6149af5111d4b8d2fc3b809e4",
+      "archive_sha256": "513e0ebec2a7637caca57ac67ed923e772e98394b9b3be931e9e81cadd3996d7"
+    }
+  }
+}

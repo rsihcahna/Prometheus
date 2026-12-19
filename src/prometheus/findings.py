@@ -80,6 +80,8 @@ class FindingAsset(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
 
     host: str = Field(min_length=1, max_length=253)
+    scheme: Literal["http", "https"] | None = None
+    port: int | None = Field(default=None, ge=1, le=65535)
     method: Literal["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] | None = None
     path: str = Field(min_length=1, max_length=4000)
     parameters: tuple[str, ...] = Field(default=(), max_length=100)

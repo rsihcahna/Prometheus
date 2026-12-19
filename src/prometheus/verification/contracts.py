@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from prometheus.policy import ActivityClass
 from prometheus.probe_contracts import methods_for
 
 
@@ -18,7 +19,7 @@ class SkillContract:
     skill_id: str
     validator_id: str
     kind: str
-    action_class: str
+    action_class: ActivityClass
     required: tuple[str, ...]
     objective: str
 

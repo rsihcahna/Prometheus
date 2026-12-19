@@ -38,6 +38,23 @@ def _url(value):
     return normalize_url(value).url
 
 
+def _gau_record(line: str) -> dict:
+    """One historical-archive URL line. Only absolute HTTP(S) URLs are admitted."""
+    value = line.strip()
+    if not value.startswith(("http://", "https://")):
+        raise ValueError("Historical URL line is not an absolute HTTP(S) URL")
+    url = _url(value)
+    return {
+        "tool": "gau",
+        "epistemic_state": "unverified",
+        "url": url,
+        "host": urlsplit(url).hostname,
+        "method": "UNKNOWN",
+        "parameters": list(dict.fromkeys(k for k, _ in parse_qsl(urlsplit(url).query)))[:100],
+        "historical_observation": True,
+    }
+
+
 def _record(tool: str, row: dict) -> dict:
     if not isinstance(row, dict):
         raise ValueError("Expected output object")
@@ -124,7 +141,7 @@ def _record(tool: str, row: dict) -> dict:
 
 
 def parse_output(tool: str, content: bytes, *, maximum_bytes=2_000_000, maximum_records=1000) -> ParseResult:
-    """Parse JSONL (WAFW00F: JSON array); never include rejected payloads in errors."""
+    """Parse JSONL (WAFW00F: JSON array; gau: one absolute URL per line); errors never echo payloads."""
     if tool not in CONTRACTS:
         raise ValueError("Unsupported native tool")
     if not 1 <= maximum_records <= 2000 or not 1 <= maximum_bytes <= 2_000_000:
@@ -153,11 +170,16 @@ def parse_output(tool: str, content: bytes, *, maximum_bytes=2_000_000, maximum_
             errors.append("Native output record limit reached; remaining records were not admitted")
             break
         try:
-            if tool != "wafw00f":
+            if tool == "gau":
                 if not row.strip():
                     continue
-                row = json.loads(row)
-            record = _record(tool, row)
+                record = _gau_record(row)
+            else:
+                if tool != "wafw00f":
+                    if not row.strip():
+                        continue
+                    row = json.loads(row)
+                record = _record(tool, row)
             key = digest(record)
             if key in seen:
                 duplicates += 1

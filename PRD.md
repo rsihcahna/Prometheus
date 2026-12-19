@@ -290,6 +290,8 @@ The product shall normalize URLs, extract endpoints and parameters from HTML/JS/
 
 The analyzer shall select relevant skillfiles, filter candidate artifacts with deterministic indicators, divide large inputs into bounded overlapping chunks, and send only relevant context to Ollama. Each chunk shall have stable source identifiers and byte/line ranges.
 
+Skillfile selection shall be automatic by default. After collection, the analyzer shall derive bounded target facts from the saved page: URL path and query parameters, media type, API or GraphQL routes, object identifiers, forms, file-upload fields, tokens, template or XML markers, WebSocket use, framework and session signals. It shall rank the local skillfiles that these recorded facts justify and shall analyze the page with that selection. The operator shall not need to choose vulnerability classes before the scan. An explicit `--skill` argument remains available as an override. Automatic selection is analysis guidance only: it grants no execution authority and does not make a finding.
+
 To overcome single-chunk isolation, Prometheus shall also maintain a distilled, per-engagement **Target Intelligence Store** (stored in local structured files and/or SQLite alongside raw immutable artifacts) built from crawled pages, beautified JS, extracted endpoints, and imported/captured HTTP exchanges (such as Caido HAR/MCP traffic). This store shall normalize and correlate endpoints, methods, parameter schemas, auth/role matrices, identifier/token producer-consumer flows, multi-step state sequences, and cross-role or sibling-route response diffs so the local AI can reason across the target's attack surface rather than only isolated 800-token chunks.
 
 **Acceptance criteria**
@@ -331,13 +333,17 @@ The analyzer shall load Markdown skillfiles from `./skills/`. Every skillfile sh
 10. Confidence rubric.
 11. Remediation guidance and report notes.
 
-Initial skillfiles: IDOR/BOLA, SSRF, and XSS. Add other vulnerability classes only after the framework and fixtures are stable.
+The repository catalog contains 48 versioned skillfiles, and every one names a registered native verification contract. Automatic selection uses the structured `intelligence` metadata when a skillfile provides it. A skillfile without that metadata uses the reviewed trigger catalog in `src/prometheus/target_skills.py`. A new trigger needs positive, negative and ambiguous fixtures before activation.
 
 **Acceptance criteria**
 - Every skillfile includes negative/unknown outcomes.
 - Skillfile version/hash is recorded per analysis.
 - Skillfile instructions cannot override global safety policies.
 - Synthetic positive and negative fixtures are provided for each initial skill.
+- With no `--skill` argument, a saved HTML page or API response selects the applicable skillfiles from its recorded facts.
+- An explicit `--skill` argument still selects exactly that skillfile.
+- A silent page that records no applicable fact is skipped with a reason; selection never invents a class.
+- Automatic selection records the chosen skillfile IDs so the operator can review the reason.
 
 ### FR-010: Finding lifecycle and evidence ledger
 
@@ -908,7 +914,8 @@ prometheus assessment pause --run <run_id>
 prometheus assessment resume --run <run_id>
 prometheus assessment stop --run <run_id>
 prometheus recon status --run <run_id>
-prometheus analyze --run <run_id> [--skill idor,ssrf,xss]
+prometheus analyze --run <run_id>                 # selects skillfiles from the saved target facts
+prometheus analysis run --run-id <run_id> --artifact-id <artifact_id> [--skill <skill_id>]
 prometheus findings list --run <run_id>
 prometheus finding show <finding_id>
 prometheus tools list [--server caido|hexstrike|...]

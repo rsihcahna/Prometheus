@@ -46,25 +46,66 @@ RAG/MCP Python SDKs, Caido, HexStrike and native tools are additional installati
 for their respective features; the core apt list does not install them. Installing
 a tool never grants execution authority or starts a service.
 
+### Install the persistent `prometheus` command
+
+After the dependency check succeeds, run this once as the user who will use
+Prometheus:
+
+```sh
+python3 run_prometheus.py --install-command
+```
+
+Open a new terminal, then run `prometheus --help` or `prometheus help all` from
+any directory. On Kali/Linux this creates an executable launcher at
+`~/.local/bin/prometheus` and adds its directory to your `.profile`, `.bashrc`
+and `.zshrc` PATH configuration. On Windows it creates a `prometheus.cmd` launcher
+in `%LOCALAPPDATA%/Prometheus/bin` and updates your user PATH; restart the terminal
+application so it receives that environment. Existing unrelated launchers are
+never overwritten.
+
+This is a user-level source launcher using the checkout and the Python
+interpreter that ran the installer. Keep both in place. It runs from the checkout
+so configuration and skills remain available; use absolute paths for files in
+other directories. An explicit `PROMETHEUS_HOME` still takes precedence.
+Installing as root configures root's command, not another user's shell.
+
+### Optional Tab autocomplete
+
+Tab autocomplete suggests command names and options as you type. It is separate
+from installing the command. After installing the launcher and opening a new
+terminal, use the shell you actually run:
+
+```sh
+prometheus completion install zsh
+# Or: prometheus completion install bash
+```
+
+Supported shells are `bash`, `zsh`, `fish`, `powershell` and `pwsh`.
+`prometheus completion show zsh` prints a shell script for manual setup; it is an
+advanced alternative, not a command installer. The confusing automatic root
+flags `--install-completion` and `--show-completion` have been replaced by this
+explicit `completion` group. See `prometheus completion --help` for details.
+
 ## Help menu and command details
 
 Run these commands from the checkout using `python3 run_prometheus.py`.
-Help output and older guides use the short name `prometheus`; replace that
-prefix with `python3 run_prometheus.py` for this source setup.
+Use the short name `prometheus` after `--install-command`, or keep using the
+source prefix `python3 run_prometheus.py` shown below.
 
 | What you need | Command |
 | --- | --- |
 | Main menu of commands and groups | `python3 run_prometheus.py --help` |
-| Guided starting points and examples | `python3 run_prometheus.py help` |
+| Same styled main menu as `--help` | `python3 run_prometheus.py help` |
 | Complete command index with examples | `python3 run_prometheus.py help all` |
 | Commands within one group | `python3 run_prometheus.py help assessment` |
-| One command's purpose, arguments, options and example | `python3 run_prometheus.py help engagement create` |
+| Same styled command details as its `--help` screen | `python3 run_prometheus.py help engagement create` |
 | Built-in usage, option defaults and required parameters | `python3 run_prometheus.py engagement create --help` |
 | Knowledge/RAG versus model-training explanation | `python3 run_prometheus.py help training` |
 | Runtime library readiness without loading the CLI | `python3 run_prometheus.py --check-dependencies` |
 
 For any registered command, insert `help` before its group/name for guided
-explanations, or append `--help` for its usage and options. For example:
+explanations, or append `--help` for the same styled usage and options. `help all`
+uses styled panels grouped by command family, with purposes and examples. For example:
 
 ```sh
 python3 run_prometheus.py help recon run
@@ -76,12 +117,29 @@ python3 run_prometheus.py report draft --help
 ```
 
 The help commands describe operations without running the selected operation.
-Guided help marks required inputs with `*`; built-in help marks them as required.
+The styled help screens identify required inputs and show option defaults.
 Flags belong to the command that lists them. In particular, `--run` and
 `--run-id` are command-specific spellings, and `--engagement` is not a global
 option. Uppercase values such as `RUN_ID`, `FINDING_ID` and `NAME` are placeholders
 for your saved records. There is no implemented `train` command; knowledge
 indexing uses embeddings and does not fine-tune model weights.
+
+### Automatic skillfile analysis
+
+Start with `python3 run_prometheus.py recon run --target https://app.example.test/`.
+Guided setup records the written permission source, scope review, operator and
+exclusions. It no longer asks you to choose security headers, inert XSS markers
+or SQLi, and `--authorized-check` has been removed from recon and engagement setup.
+
+All 48 local skillfiles have an automatic advisory mapping. Saved HTML, API and
+JavaScript facts rank the relevant files; only the top three matches per artifact
+are analyzed sequentially, with at most two source chunks and six analysis jobs.
+The existing artifact limits still apply. `analysis run --skill` remains an
+expert override for one saved artifact.
+
+New guided profiles permit collection and local analysis. Existing reviewed
+profiles retain their testing permissions; automatic skill selection grants no
+active-test permission. Model results remain unverified candidates for review.
 
 ### Common commands
 
@@ -94,7 +152,7 @@ indexing uses embeddings and does not fine-tune model weights.
 | Preview collection | `python3 run_prometheus.py recon run --engagement NAME --target https://app.example.test/ --plan-only` | Validates the proposed recon plan without sending target requests. |
 | Read the latest assessment summary | `python3 run_prometheus.py results` | Shows what actually ran, results and coverage gaps. |
 | Inspect saved assessment state | `python3 run_prometheus.py assessment state` | Shows the latest saved inventory and planning results. |
-| Analyze saved pages | `python3 run_prometheus.py analyze` | Uses local model analysis on saved pages; sends no target request. |
+| Analyze saved pages | `python3 run_prometheus.py analyze` | Uses local model analysis on saved pages; selects skillfiles from saved target facts; sends no target request. |
 | Review findings | `python3 run_prometheus.py finding list` / `python3 run_prometheus.py finding show` | Uses numbered selections for reviewing saved findings. |
 | Review evidence | `python3 run_prometheus.py evidence list` / `python3 run_prometheus.py evidence show` | Displays saved evidence and source ranges. |
 | Draft a local report | `python3 run_prometheus.py report draft --finding-id FINDING_ID` | Writes a draft from an existing finding and its saved evidence. |
@@ -126,7 +184,7 @@ defaults. For standalone commands such as `results`, omit `GROUP`.
 | `license` | Show the project license, warranty notice and installed notice paths. |
 | `help` | Find a command, its required options, and a practical example. |
 
-**`program` — Validate and inspect program authorization profiles.**
+**`program` - Validate and inspect program authorization profiles.**
 
 | Command | Purpose |
 | --- | --- |
@@ -134,7 +192,7 @@ defaults. For standalone commands such as `results`, omit `GROUP`.
 | `program validate` | Validate a scope profile and print its immutable snapshot hash. |
 | `program attach-rules` | Freeze a supplied rules copy beside a reviewed profile; do not infer permissions. |
 
-**`assessment` — Create and control assessments with frozen scope and policy.**
+**`assessment` - Create and control assessments with frozen scope and policy.**
 
 | Command | Purpose |
 | --- | --- |
@@ -161,7 +219,7 @@ defaults. For standalone commands such as `results`, omit `GROUP`.
 | `assessment stop` | Stop a running or paused assessment and record the reason. |
 | `assessment auth-check` | Check whether auth test-account environment variables are ready without printing secrets. |
 
-**`recon` — Run bounded passive collection against an authorized scope.**
+**`recon` - Run bounded passive collection against an authorized scope.**
 
 | Command | Purpose |
 | --- | --- |
@@ -169,35 +227,35 @@ defaults. For standalone commands such as `results`, omit `GROUP`.
 | `recon dossier` | Build and display the distilled Target Intelligence Dossier for a run. |
 | `recon authz-diff` | Replay scoped GET endpoints across configured identities to flag AuthZ parity. |
 
-**`provider` — Search explicitly configured passive research providers.**
+**`provider` - Search explicitly configured passive research providers.**
 
 | Command | Purpose |
 | --- | --- |
 | `provider search` | Search the configured SearXNG instance; results never trigger target requests. |
 | `provider github-code` | Search GitHub code references without fetching target or repository content. |
 
-**`models` — Inspect the configured local Ollama model service.**
+**`models` - Inspect the configured local Ollama model service.**
 
 | Command | Purpose |
 | --- | --- |
 | `models status` | Check Ollama health and show whether configured models are installed. |
 
-**`analysis` — Analyze saved artifacts as source-grounded candidates.**
+**`analysis` - Analyze saved artifacts as source-grounded candidates.**
 
 | Command | Purpose |
 | --- | --- |
-| `analysis run` | Run local model analysis against one previously saved text artifact. |
+| `analysis run` | Run local model analysis against one previously saved text artifact; selects skillfiles from its saved facts, or use `--skill` to override. |
 | `analysis artifacts` | List saved artifacts for a run so one can be selected for analysis. |
 | `analysis benchmark` | Run the same synthetic fixtures sequentially on all configured chat roles. |
 
-**`evidence` — Inspect evidence references and exact source ranges.**
+**`evidence` - Inspect evidence references and exact source ranges.**
 
 | Command | Purpose |
 | --- | --- |
 | `evidence list` | List numbered evidence records from the latest assessment. |
 | `evidence show` | Review stored evidence using a numbered choice, without internal IDs. |
 
-**`finding` — List and inspect saved candidate findings.**
+**`finding` - List and inspect saved candidate findings.**
 
 | Command | Purpose |
 | --- | --- |
@@ -205,7 +263,7 @@ defaults. For standalone commands such as `results`, omit `GROUP`.
 | `finding show` | Review a finding by a numbered choice, without internal IDs. |
 | `finding verify` | Select a finding and linked evidence, then personally confirm demonstrated impact. |
 
-**`action` — Preview and policy-route bounded validation actions.**
+**`action` - Preview and policy-route bounded validation actions.**
 
 | Command | Purpose |
 | --- | --- |
@@ -219,13 +277,13 @@ defaults. For standalone commands such as `results`, omit `GROUP`.
 | `action execute` | Execute one bounded action after deterministic frozen-policy checks. |
 | `action synthesize` | Ask the configured local model to synthesize Tier 2 custom probes for operator approval. |
 
-**`workflow` — Stop an active run and inspect workflow state.**
+**`workflow` - Stop an active run and inspect workflow state.**
 
 | Command | Purpose |
 | --- | --- |
 | `workflow stop` | Trip the run kill switch and invalidate all unused approvals. |
 
-**`report` — Draft, review, sign off, and locally export finding reports.**
+**`report` - Draft, review, sign off, and locally export finding reports.**
 
 | Command | Purpose |
 | --- | --- |
@@ -234,7 +292,7 @@ defaults. For standalone commands such as `results`, omit `GROUP`.
 | `report signoff` | Collect interactive review confirmations before marking a report ready. |
 | `report export` | Export a signed-off report to local Markdown and JSON files. |
 
-**`knowledge` — Build and search the local, provenance-tracked knowledge library.**
+**`knowledge` - Build and search the local, provenance-tracked knowledge library.**
 
 | Command | Purpose |
 | --- | --- |
@@ -262,7 +320,7 @@ defaults. For standalone commands such as `results`, omit `GROUP`.
 | `knowledge evaluate` | Run the frozen synthetic retrieval-and-answer evaluation corpus. |
 | `knowledge correction` | Record an operator's adjudication of one evaluation case. |
 
-**`caido` — Import operator-selected Caido HAR exports and inspect policy-routed traffic.**
+**`caido` - Import operator-selected Caido HAR exports and inspect policy-routed traffic.**
 
 | Command | Purpose |
 | --- | --- |
@@ -272,7 +330,7 @@ defaults. For standalone commands such as `results`, omit `GROUP`.
 | `caido entries` | List imported HAR entries with redacted URLs and deterministic scope decisions. |
 | `caido replay-preview` | Create a no-network preview for a safe imported inert-marker GET; normal approvals still apply. |
 
-**`mcp` — Inspect reviewed MCP server configuration and discovered tool schemas.**
+**`mcp` - Inspect reviewed MCP server configuration and discovered tool schemas.**
 
 | Command | Purpose |
 | --- | --- |
@@ -280,7 +338,7 @@ defaults. For standalone commands such as `results`, omit `GROUP`.
 | `mcp discover` | Start one reviewed but disabled MCP server and print its actual schemas; no tools run. |
 | `mcp inventory` | Show tool schemas previously discovered and recorded for one assessment. |
 
-**`engagement` — Create, inspect and reuse confirmed target engagements.**
+**`engagement` - Create, inspect and reuse confirmed target engagements.**
 
 | Command | Purpose |
 | --- | --- |
@@ -291,7 +349,7 @@ defaults. For standalone commands such as `results`, omit `GROUP`.
 | `engagement edit` | Change scope or policy, archive the old version and re-confirm. |
 | `engagement migrate` | Copy old URL-first profiles into the engagement home without changing their bytes. |
 
-**`native` — Inspect optional native recon tools and import unverified local output.**
+**`native` - Inspect optional native recon tools and import unverified local output.**
 
 | Command | Purpose |
 | --- | --- |
@@ -301,14 +359,14 @@ defaults. For standalone commands such as `results`, omit `GROUP`.
 | `native host-status` | Check approved image/binary identities in network-none; never contact a target. |
 | `native import-output` | Import operator-supplied output into an active assessment; this does not run a tool. |
 
-**`verify` — Run deterministic, policy-gated verification for one skill class.**
+**`verify` - Run deterministic, policy-gated verification for one skill class.**
 
 | Command | Purpose |
 | --- | --- |
 | `verify list` | List every skill contract, its validator, required inputs and enable state. |
 | `verify run` | Run one skill's bounded plan and print the presence/absence verdict. |
 
-**`benchmark-v2` — Provisional, local-only Benchmark V2 evaluation; no tool execution.**
+**`benchmark-v2` - Provisional, local-only Benchmark V2 evaluation; no tool execution.**
 
 | Command | Purpose |
 | --- | --- |
@@ -317,6 +375,13 @@ defaults. For standalone commands such as `results`, omit `GROUP`.
 | `benchmark-v2 review-status` | Validate human-review readiness and exposure without certifying answers. |
 | `benchmark-v2 report` | Score saved attempts separately from inference; preserve earlier reports. |
 | `benchmark-v2 compare` | Create a matched-task model comparison; no inference or tool execution. |
+
+**`completion` - Optional Tab autocomplete for an installed prometheus command.**
+
+| Command | Purpose |
+| --- | --- |
+| `completion install` | Install Tab autocomplete into the chosen shell's user configuration. |
+| `completion show` | Print a Tab autocomplete script for manual setup; does not install the command. |
 
 </details>
 
@@ -361,6 +426,26 @@ Remove `--plan-only` to collect from your own loopback lab. The lab preset refus
 
 Capabilities that are unavailable because a contract is missing are recorded as gaps owned by a roadmap phase, not as policy prohibitions.
 
+## Create a history-free source archive
+
+To prepare a clean ZIP for the separate public repository, run this from the
+repository checkout:
+
+```powershell
+python .\tools\qa\create_source_archive.py
+```
+
+On Kali/Debian, run `python3 tools/qa/create_source_archive.py`. The ZIP is
+created beside the checkout with a timestamped name. It includes tracked files
+and non-ignored untracked files from the current working tree, so your local
+source edits are included. It omits Git history, local environments, assessment
+data, caches, installed tools, model files and binary PRD exports. It does not
+delete or modify source files, run tests or secret scanners, commit, or push.
+Review the printed summary and scan the exact ZIP before uploading it.
+The private operator depth-completion work log is omitted.
+Use `--dry-run` to preview counts or `--output PATH` to choose another output
+location outside the checkout.
+
 ## Learn more
 
 - [User guide](docs/USER_GUIDE.md) and [assessment workflow](docs/ASSESSMENT_WORKFLOW.md)
@@ -369,3 +454,4 @@ Capabilities that are unavailable because a contract is missing are recorded as 
 - [Policy as enabler](docs/POLICY_AS_ENABLER.md) and [architecture](docs/ARCHITECTURE.md)
 - [Feature status](docs/FEATURE_STATUS.md), [roadmap](ROADMAP.md) and [contributing](CONTRIBUTING.md)
 - [Archive index](docs/archive/INDEX.md) for superseded detail
+- [Public source release procedure](docs/PUBLIC_SOURCE_RELEASE.md)

@@ -81,6 +81,7 @@ def test_cli_review_policy_revises_without_requests(tmp_path, monkeypatch):
     common = [
         "recon",
         "run",
+        "--legacy-setup",
         "--target",
         "https://app.example.test/",
         "--rules-url",
@@ -95,13 +96,13 @@ def test_cli_review_policy_revises_without_requests(tmp_path, monkeypatch):
     ]
     first = CliRunner().invoke(app, common)
     assert first.exit_code == 0, first.output
-    second = CliRunner().invoke(app, common + ["--authorized-check", "active"])
+    second = CliRunner().invoke(app, common)
     assert second.exit_code == 2
     assert "--review-policy" in second.output
-    revised = CliRunner().invoke(app, common + ["--authorized-check", "active", "--review-policy"])
+    revised = CliRunner().invoke(app, common + ["--review-policy"])
     assert revised.exit_code == 0, revised.output
     assert "No network request was made" in revised.output
-    assert load_saved_url_profile(
+    assert not load_saved_url_profile(
         "https://app.example.test/"
     ).execution_policy.vulnerability_validation.sqli_non_destructive
     assert list((auto_profile_path("https://app.example.test/").parent / "history").glob("*.yaml"))

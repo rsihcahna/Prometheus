@@ -24,6 +24,14 @@ from prometheus.models import AnalysisOutput, AnalysisRecord, ArtifactRecord
 from prometheus.ollama import OllamaClient, OllamaError
 from prometheus.redaction import redact_sensitive_text
 from prometheus.skills import SkillFile, SkillLoader, SkillLoaderError
+from prometheus.target_skills import (
+    MAX_AUTO_CHUNKS,
+    MAX_AUTO_JOBS,
+    MAX_AUTO_SKILLS,
+    SkillSelection,
+    profile_target,
+    select_target_skills,
+)
 
 PROMPT_VERSION = "phase11-rag-skill-analysis-v4"
 _SYSTEM_PROMPT = """You are a local source-code analysis assistant. Analyze only the supplied source chunk
@@ -41,6 +49,15 @@ an empty claims array. Set confidence_label to low or medium; "high" is not allo
 Do not claim that anything is verified, tested, exploitable, or
 confirmed. Every claim must cite one or more supplied chunk IDs. Confidence is a heuristic label
 and score, not a probability."""
+_REPAIR_SUFFIX = (
+    "\n\nThe previous response did not pass local JSON/schema checks. "
+    "Set candidate_detected true only for CANDIDATE and include a cited claim; "
+    "NO_BUG_FOUND and INSUFFICIENT_EVIDENCE require an empty claims array "
+    "and candidate_detected false. Set confidence_label to low or medium; "
+    '"high" is not allowed. '
+    "The confidence_score must be between 0 and 1 inclusive. "
+    "Return a corrected JSON object only; do not add fields or citations."
+)
 
 
 class AnalysisError(RuntimeError):
@@ -62,6 +79,8 @@ class AnalysisExecution:
     chunks_considered: int
     chunks_selected: int
     skipped_reason: str | None = None
+    auto_selected_skills: tuple[str, ...] = ()
+    reused_analysis_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +126,7 @@ class AnalysisEngine:
         role: str = "primary",
         allow_fallback: bool = True,
         skill_id: str | None = None,
+        reuse_completed: bool = False,
     ) -> AnalysisExecution:
         """Validate source bytes, select bounded context, and persist model outcomes.
 
@@ -157,7 +177,40 @@ class AnalysisEngine:
             return AnalysisExecution("skipped", (), 0, 0, chunking.skipped_reason)
 
         selection = select_candidate_chunks(chunking.chunks)
-        analysis_chunks = chunking.chunks if skill_id is not None else selection.selected_chunks
+        selected_role = self._validate_role(role)
+        loaded_skills = self.skill_loader.load_all()
+        skills_by_id = {skill.skill_id: skill for skill in loaded_skills}
+        if skill_id is not None and skill_id not in skills_by_id:
+            raise SkillLoaderError(f"unknown skill ID: {skill_id}")
+        auto_selected: tuple[SkillSelection, ...] = ()
+        chunk_skills: dict[str, tuple[SkillFile, ...]] = {}
+        if skill_id is not None:
+            analysis_chunks = chunking.chunks
+            chunk_skills = {chunk.chunk_id: (skills_by_id[skill_id],) for chunk in chunking.chunks}
+        else:
+            profile = profile_target(source.normalized_url, source.media_type, text)
+            auto_selected = select_target_skills(profile, loaded_skills)
+            # Source indicators may fill unused slots, but never expand the
+            # operator's top-three analysis limit or grant execution authority.
+            selected_ids = {row.skill_id for row in auto_selected}
+            rule_ids = {signal.rule_id for signal in selection.signals}
+            auto_selected = (
+                auto_selected
+                + tuple(
+                    SkillSelection(skill.skill_id, 0, ("recorded source indicators",))
+                    for skill in loaded_skills
+                    if skill.skill_id not in selected_ids and skill.selection.matches(rule_ids)
+                )
+            )[:MAX_AUTO_SKILLS]
+            if auto_selected:
+                chunk_pool = selection.selected_chunks or chunking.chunks[:MAX_AUTO_CHUNKS]
+                analysis_chunks = chunk_pool[:MAX_AUTO_CHUNKS]
+                chunk_skills = {
+                    chunk.chunk_id: tuple(skills_by_id[row.skill_id] for row in auto_selected)
+                    for chunk in analysis_chunks
+                }
+            else:
+                analysis_chunks = selection.selected_chunks
         if not analysis_chunks:
             self._persist_skipped(
                 source,
@@ -167,20 +220,17 @@ class AnalysisEngine:
             )
             return AnalysisExecution("skipped", (), len(chunking.chunks), 0, selection.skipped_reason)
 
-        selected_role = self._validate_role(role)
-        loaded_skills = self.skill_loader.load_all()
-        skills_by_id = {skill.skill_id: skill for skill in loaded_skills}
-        if skill_id is not None and skill_id not in skills_by_id:
-            raise SkillLoaderError(f"unknown skill ID: {skill_id}")
         jobs: list[tuple[SourceChunk, tuple[IndicatorSignal, ...], SkillFile]] = []
         for chunk in analysis_chunks:
             chunk_signals = tuple(signal for signal in selection.signals if signal.chunk_id == chunk.chunk_id)
-            rule_ids = {signal.rule_id for signal in chunk_signals}
-            if skill_id is not None:
-                skills = (skills_by_id[skill_id],)
+            if skill_id is not None or auto_selected:
+                skills = chunk_skills[chunk.chunk_id]
             else:
+                rule_ids = {signal.rule_id for signal in chunk_signals}
                 skills = tuple(skill for skill in loaded_skills if skill.selection.matches(rule_ids))
             jobs.extend((chunk, chunk_signals, skill) for skill in skills)
+        if auto_selected:
+            jobs = jobs[:MAX_AUTO_JOBS]
         if not jobs:
             reason = "deterministic signals matched, but no configured skillfile applies"
             self._persist_skipped(
@@ -192,6 +242,7 @@ class AnalysisEngine:
             return AnalysisExecution("skipped", (), len(chunking.chunks), 0, reason)
 
         records: list[AnalysisRecord] = []
+        reused: list[str] = []
         evidence_by_chunk: dict[str, str] = {}
         # Only a RAG operation needs residency across embedding/reasoning phases.
         # Existing single-call and non-RAG clients retain keep_alive=0 semantics.
@@ -204,6 +255,17 @@ class AnalysisEngine:
         )
         with session:
             for chunk, chunk_signals, skill, citations in self._prepared_jobs(jobs):
+                previous = (
+                    self._matching_saved_record(
+                        source, chunk, chunk_signals, skill, selected_role, allow_fallback, citations
+                    )
+                    if reuse_completed
+                    else None
+                )
+                if previous is not None:
+                    records.append(previous)
+                    reused.append(previous.analysis_id)
+                    continue
                 validated = self._analyze_chunk(
                     source,
                     chunk,
@@ -298,6 +360,8 @@ class AnalysisEngine:
                         parsed_source = urlsplit(source.normalized_url)
                         asset = FindingAsset(
                             host=parsed_source.hostname or "unknown.invalid",
+                            scheme=parsed_source.scheme if parsed_source.scheme in {"http", "https"} else None,
+                            port=parsed_source.port,
                             path=parsed_source.path or "/",
                             parameters=tuple(
                                 dict.fromkeys(
@@ -314,8 +378,103 @@ class AnalysisEngine:
                         FindingLedger(self.database).add(finding)
                 records.append(record)
         return AnalysisExecution(
-            "analyzed", tuple(records), len(chunking.chunks), len({chunk.chunk_id for chunk, _signals, _skill in jobs})
+            "reused" if len(reused) == len(records) else "analyzed",
+            tuple(records),
+            len(chunking.chunks),
+            len({chunk.chunk_id for chunk, _signals, _skill in jobs}),
+            auto_selected_skills=tuple(row.skill_id for row in auto_selected),
+            reused_analysis_ids=tuple(reused),
         )
+
+    def _request_options(self) -> dict:
+        return {
+            "temperature": self.app_config.analysis.temperature,
+            "num_ctx": self.app_config.analysis.context_size,
+            "num_predict": self.app_config.analysis.maximum_output_tokens,
+        }
+
+    def _matching_saved_record(self, source, chunk, signals, skill, role, allow_fallback, citations):
+        """Reuse only a validated job with the exact current prompt and options.
+
+        Current bytes were hash-checked before this lookup. Matching the full
+        redacted prompt also binds current system instructions and RAG context.
+        Partial batches remain resumable, and orphan candidate rows are retried.
+        """
+        if not self.database or not source.run_id or not source.scope_hash:
+            return None
+        prompt = self._prompt(source, chunk, signals, skill, citations)
+        prompts = (prompt, prompt + _REPAIR_SUFFIX)
+        expected = {
+            hashlib.sha256(value.encode("utf-8")).hexdigest(): self._redact(
+                f"SYSTEM:\n{_SYSTEM_PROMPT}\n\nUSER:\n{value}"
+            )
+            for value in prompts
+        }
+        models = {(role, self._model_for_role(role))}
+        if role == "primary" and allow_fallback:
+            models.add(("fallback", self.app_config.models.chat.fallback))
+        with self.database.transaction() as connection:
+            rows = connection.execute(
+                """SELECT a.result_json, a.analysis_id, a.status, a.prompt_hash, a.model_role, a.model_name,
+                          c.prompt_text, c.request_options_json, c.response_text
+                   FROM analysis_results a JOIN artifacts saved
+                     ON saved.artifact_id=a.source_artifact_id AND saved.run_id=a.run_id
+                    AND saved.scope_hash=a.scope_hash
+                   JOIN llm_calls c
+                     ON c.run_id=a.run_id AND c.scope_hash=a.scope_hash
+                    AND c.source_artifact_id=a.source_artifact_id
+                    AND c.prompt_hash=a.prompt_hash AND c.model_role=a.model_role
+                    AND c.model_name=a.model_name
+                   WHERE a.run_id=? AND a.scope_hash=? AND a.source_artifact_id=?
+                     AND a.skill_id=? AND a.skill_hash=? AND a.prompt_version=?
+                     AND c.source_chunk_id=? AND c.status='validated' AND saved.content_hash=?
+                     AND a.status IN ('candidate','no_candidate')
+                     AND (a.status='no_candidate' OR EXISTS (
+                         SELECT 1 FROM findings f WHERE f.source_analysis_id=a.analysis_id
+                         AND f.run_id=a.run_id AND f.scope_hash=a.scope_hash))
+                   ORDER BY a.created_at DESC""",
+                (
+                    source.run_id,
+                    source.scope_hash,
+                    source.artifact_id,
+                    skill.skill_id,
+                    skill.sha256,
+                    PROMPT_VERSION,
+                    chunk.chunk_id,
+                    source.content_hash,
+                ),
+            ).fetchall()
+        for row in rows:
+            if (row["model_role"], row["model_name"]) not in models:
+                continue
+            if expected.get(row["prompt_hash"]) != row["prompt_text"]:
+                continue
+            try:
+                if json.loads(row["request_options_json"]) != self._request_options():
+                    continue
+                record = AnalysisRecord.model_validate_json(row["result_json"])
+                output = AnalysisOutput.model_validate_json(row["response_text"])
+            except (ValueError, TypeError):
+                continue
+            if (
+                record.analysis_id == row["analysis_id"]
+                and record.status == row["status"]
+                and record.run_id == source.run_id
+                and record.scope_hash == source.scope_hash
+                and record.source_artifact_id == source.artifact_id
+                and record.source_chunk_ids == (chunk.chunk_id,)
+                and record.skill_id == skill.skill_id
+                and record.skill_hash == skill.sha256
+                and record.skill_version == skill.version
+                and record.prompt_version == PROMPT_VERSION
+                and record.prompt_hash == row["prompt_hash"]
+                and (record.model_role, record.model_name) in models
+                and record.knowledge_citations == citations
+                and record.output == output
+                and all(set(claim.chunk_ids) <= {chunk.chunk_id} for claim in record.output.claims)
+            ):
+                return record
+        return None
 
     def _prepared_jobs(self, jobs):
         """Prefetch bounded windows without changing queries, citations or job order."""
@@ -346,25 +505,13 @@ class AnalysisEngine:
             for attempt in range(1, self.app_config.analysis.validation_retries + 2):
                 prompt = self._prompt(source, chunk, signals, skill, knowledge_citations)
                 if attempt > 1:
-                    prompt += (
-                        "\n\nThe previous response did not pass local JSON/schema checks. "
-                        "Set candidate_detected true only for CANDIDATE and include a cited claim; "
-                        "NO_BUG_FOUND and INSUFFICIENT_EVIDENCE require an empty claims array "
-                        "and candidate_detected false. Set confidence_label to low or medium; "
-                        '"high" is not allowed. '
-                        "The confidence_score must be between 0 and 1 inclusive. "
-                        "Return a corrected JSON object only; do not add fields or citations."
-                    )
+                    prompt += _REPAIR_SUFFIX
                 prompt_hash = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
                 messages = [
                     {"role": "system", "content": self._redact(_SYSTEM_PROMPT)},
                     {"role": "user", "content": prompt},
                 ]
-                options = {
-                    "temperature": self.app_config.analysis.temperature,
-                    "num_ctx": self.app_config.analysis.context_size,
-                    "num_predict": self.app_config.analysis.maximum_output_tokens,
-                }
+                options = self._request_options()
                 try:
                     response = self.ollama.chat(
                         model_name,
@@ -630,6 +777,15 @@ class AnalysisEngine:
     ) -> None:
         if not self.database or not source.run_id or not source.scope_hash:
             return
+        payload = json.dumps({"skipped_reason": self._redact(reason)})
+        with self.database.transaction() as connection:
+            exists = connection.execute(
+                "SELECT 1 FROM analysis_results WHERE run_id=? AND scope_hash=? AND source_artifact_id=? "
+                "AND prompt_version=? AND status='skipped' AND result_json=? AND source_chunk_ids_json=? LIMIT 1",
+                (source.run_id, source.scope_hash, source.artifact_id, PROMPT_VERSION, payload, json.dumps(chunk_ids)),
+            ).fetchone()
+        if exists:
+            return
         self.database.save_analysis_result(
             analysis_id=str(uuid.uuid4()),
             run_id=source.run_id,
@@ -640,7 +796,7 @@ class AnalysisEngine:
             prompt_version=PROMPT_VERSION,
             prompt_hash=None,
             status="skipped",
-            result_json=json.dumps({"skipped_reason": self._redact(reason)}),
+            result_json=payload,
             source_chunk_ids=chunk_ids,
             indicator_signals=[
                 {

@@ -36,6 +36,8 @@ class RunOverview:
     low_impact_validations: int = 0
     artifacts_saved: int = 0
     findings_needing_review: int = 0
+    analyzed_artifacts: int = 0
+    insufficient_evidence_results: int = 0
 
 
 def load_run_overview(database_path: Path, run_id: str | None = None) -> RunOverview:
@@ -93,7 +95,18 @@ def load_run_overview(database_path: Path, run_id: str | None = None) -> RunOver
             endpoints_discovered=count("SELECT COUNT(*) FROM endpoints WHERE run_id=?"),
             same_host_paths=same_host_paths,
             paths_skipped=count("SELECT COUNT(*) FROM crawl_events WHERE run_id=? AND status='skipped'"),
-            analysis_records=count("SELECT COUNT(*) FROM analysis_results WHERE run_id=?"),
+            analysis_records=count(
+                "SELECT COUNT(*) FROM analysis_results WHERE run_id=? AND status IN ('candidate','no_candidate')"
+            ),
+            analyzed_artifacts=count(
+                "SELECT COUNT(DISTINCT source_artifact_id) FROM analysis_results "
+                "WHERE run_id=? AND status IN ('candidate','no_candidate')"
+            ),
+            insufficient_evidence_results=count(
+                "SELECT COUNT(*) FROM analysis_results WHERE run_id=? AND status='no_candidate' AND "
+                "CASE WHEN json_valid(result_json) THEN json_extract(result_json,'$.output.outcome') END "
+                "= 'INSUFFICIENT_EVIDENCE'"
+            ),
             analysis_candidates=count("SELECT COUNT(*) FROM analysis_results WHERE run_id=? AND status='candidate'"),
             candidate_findings=count("SELECT COUNT(*) FROM findings WHERE run_id=?"),
             verified_findings=count("SELECT COUNT(*) FROM findings WHERE run_id=? AND status='verified'"),

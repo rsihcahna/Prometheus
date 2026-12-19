@@ -522,6 +522,87 @@ def test_planner_selects_only_supported_policy_permitted_action(tmp_path) -> Non
         database.close()
 
 
+def test_planner_follows_the_observed_method_and_rejects_unsupported_ones(tmp_path) -> None:
+    database, snapshot, _run_id, finding_id = _setup(tmp_path, individual_action_approval=False, sqli=True)
+    try:
+        with database.transaction() as connection:
+            row = connection.execute("SELECT record_json FROM findings WHERE finding_id=?", (finding_id,)).fetchone()
+        finding = FindingRecord.model_validate_json(row["record_json"])
+
+        post = finding.model_copy(
+            update={
+                "vulnerability_type": "SQLI",
+                "asset": FindingAsset(host="app.example.test", method="POST", path="/login", parameters=("user",)),
+            }
+        )
+        plan = AssessmentPlanner(snapshot).plan(post)
+        assert plan.status == "ready"
+        assert plan.method == "POST"
+        assert plan.form_fields == (("user", "SAFE_SQLI_A'"),)
+        assert plan.target_url == "https://app.example.test/login"
+
+        put = finding.model_copy(
+            update={
+                "vulnerability_type": "SQLI",
+                "asset": FindingAsset(host="app.example.test", method="PUT", path="/login", parameters=("user",)),
+            }
+        )
+        blocked = AssessmentPlanner(snapshot).plan(put)
+        assert blocked.status == "blocked"
+        assert "PUT" in blocked.policy_reason
+
+        xss_post = finding.model_copy(
+            update={
+                "asset": FindingAsset(host="app.example.test", method="POST", path="/profile", parameters=("q",)),
+            }
+        )
+        blocked_xss = AssessmentPlanner(snapshot).plan(xss_post)
+        assert blocked_xss.status == "blocked"
+        assert "POST" in blocked_xss.policy_reason
+    finally:
+        database.close()
+
+
+def test_planner_uses_the_observed_scheme_and_port(tmp_path) -> None:
+    database, snapshot, _run_id, finding_id = _setup(tmp_path, individual_action_approval=False)
+    try:
+        with database.transaction() as connection:
+            row = connection.execute("SELECT record_json FROM findings WHERE finding_id=?", (finding_id,)).fetchone()
+        finding = FindingRecord.model_validate_json(row["record_json"])
+        program = snapshot.program.model_copy(
+            update={
+                "scope": snapshot.program.scope.model_copy(
+                    update={"permitted_schemes": ("http", "https"), "permitted_ports": (443, 8443)}
+                )
+            }
+        )
+        scoped = create_run_snapshot(program)
+        observed = finding.model_copy(
+            update={
+                "scope_hash": scoped.scope_hash,
+                "asset": FindingAsset(
+                    host="app.example.test", scheme="http", port=8443, path="/profile", parameters=("q",)
+                ),
+            }
+        )
+        plan = AssessmentPlanner(scoped).plan(observed)
+        assert plan.status == "ready"
+        assert plan.target_url.startswith("http://app.example.test:8443/profile?q=SAFE_MARKER_")
+
+        outside = observed.model_copy(
+            update={
+                "asset": FindingAsset(
+                    host="app.example.test", scheme="http", port=8080, path="/profile", parameters=("q",)
+                )
+            }
+        )
+        blocked = AssessmentPlanner(scoped).plan(outside)
+        assert blocked.status == "blocked"
+        assert blocked.target_url is None
+    finally:
+        database.close()
+
+
 def test_planner_references_cannot_change_tool_choice_or_approval(tmp_path) -> None:
     from types import SimpleNamespace
 

@@ -360,6 +360,48 @@ def test_missing_audit_observer_fails_before_dns_or_http() -> None:
     assert requested == []
 
 
+@pytest.mark.parametrize(
+    "failure", [RequestBudgetExceeded("run request budget is exhausted"), ValueError("audit unavailable")]
+)
+def test_observer_budget_signal_is_distinct_from_logging_failure_and_sends_nothing(failure):
+    resolved = []
+    requested = []
+
+    def observer(event):
+        raise failure
+
+    with client_for(
+        lambda request: requested.append(request) or httpx.Response(200, text="unexpected"),
+        lambda host: resolved.append(host) or [PUBLIC_IP],
+        observer=observer,
+    ) as client:
+        expected = RequestBudgetExceeded if isinstance(failure, RequestBudgetExceeded) else AuditLoggingUnavailable
+        with pytest.raises(expected):
+            client.get("https://app.example.test/")
+    assert resolved == requested == []
+
+
+def test_budget_exception_after_dispatch_remains_an_audit_failure():
+    sent = []
+
+    def observer(event):
+        if event.stage == "completed":
+            raise RequestBudgetExceeded("unexpected post-request callback error")
+
+    with (
+        client_for(
+            lambda request: (
+                sent.append(request) or httpx.Response(200, headers={"content-type": "text/plain"}, text="ok")
+            ),
+            lambda host: [PUBLIC_IP],
+            observer=observer,
+        ) as client,
+        pytest.raises(AuditLoggingUnavailable),
+    ):
+        client.get("https://app.example.test/")
+    assert len(sent) == 1
+
+
 def test_request_audit_redacts_sensitive_query_values() -> None:
     events = []
 

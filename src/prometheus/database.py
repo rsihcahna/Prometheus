@@ -958,7 +958,9 @@ class Database(ReconStorageMixin):
                             (run_id, scope_hash),
                         ).fetchone()[0]
                         if previous_count + existing_tool_cost >= maximum_requests:
-                            raise ValueError("run request budget is exhausted")
+                            from prometheus.network import RequestBudgetExceeded
+
+                            raise RequestBudgetExceeded("run request budget is exhausted")
                     connection.execute(
                         """INSERT INTO requests(
                              request_id, run_id, scope_hash, method, url, normalized_url, hostname,

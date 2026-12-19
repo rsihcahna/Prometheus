@@ -174,13 +174,12 @@ def main(argv: list[str] | None = None) -> int:
                         "--lab",
                         "--target",
                         url,
-                        "--authorized-check",
-                        "security_headers",
                         "--operator",
                         "lab-operator",
                         "--yes",
                     ],
                     home=home,
+                    note="New lab profile permits collection and local analysis; no active-test permission is inferred.",
                 )
             )
             transcript.steps.append(run_step("show-engagement", [*executable, "engagement", "show", "lab"], home=home))

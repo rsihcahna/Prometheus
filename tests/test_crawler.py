@@ -239,6 +239,52 @@ def test_cache_reuses_scoped_artifacts_without_a_second_target_fetch(tmp_path) -
         database.close()
 
 
+def test_frozen_policy_budget_stops_crawl_and_preserves_collected_artifacts(tmp_path):
+    calls = []
+    program = load_program_config(PROGRAM_PATH)
+    program = program.model_copy(
+        update={
+            "limits": program.limits.model_copy(update={"maximum_requests": 6}),
+            "execution_policy": program.execution_policy.model_copy(
+                update={"limits": program.execution_policy.limits.model_copy(update={"max_requests_per_run": 3})}
+            ),
+        }
+    )
+
+    def handler(request):
+        calls.append(str(request.url))
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, headers={"content-type": "text/plain"}, text="User-agent: *\nAllow: /\n")
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html"},
+            text=f"<p>{request.url.path}</p>" + "".join(f"<a href='/page/{number}'>page</a>" for number in range(5)),
+        )
+
+    crawler, database = make_crawler(tmp_path, handler, program=program)
+    try:
+        summary = run_crawl(crawler, "https://app.example.test/")
+        assert summary.status == "stopped"
+        assert "budget" in summary.stop_reason
+        assert len(calls) == summary.requested_urls == 3
+        assert summary.artifacts_saved == 3
+        with database.transaction() as connection:
+            run = connection.execute(
+                "SELECT status, stop_reason FROM runs WHERE run_id=?", (summary.run_id,)
+            ).fetchone()
+            artifacts = connection.execute(
+                "SELECT storage_path FROM artifacts WHERE run_id=?", (summary.run_id,)
+            ).fetchall()
+            allowed = connection.execute(
+                "SELECT COUNT(*) FROM requests WHERE run_id=? AND scope_decision='allowed'", (summary.run_id,)
+            ).fetchone()[0]
+        assert run["status"] == "stopped" and "budget" in run["stop_reason"]
+        assert allowed == 3
+        assert all((tmp_path / "recon_data" / item["storage_path"]).is_file() for item in artifacts)
+    finally:
+        database.close()
+
+
 def test_crawler_reuses_confirmed_active_assessment_without_reconfirming_hashes(tmp_path) -> None:
     calls: list[str] = []
 

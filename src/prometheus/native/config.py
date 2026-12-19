@@ -8,6 +8,7 @@ NATIVE_ACTIVITIES = {
     "dnsx_records_v1": "low_impact_validation",
     "httpx_metadata_v1": "low_impact_validation",
     "katana_endpoints_v1": "low_impact_validation",
+    "gau_history_v1": "passive_collection",
     "wafw00f_observation_v1": "active_validation",
 }
 NATIVE_CAPABILITIES = frozenset(NATIVE_ACTIVITIES)
@@ -38,7 +39,7 @@ class NativeHostConfig(BaseModel):
 
 
 class NativeToolsConfig(BaseModel):
-    """Five independent optional integrations, all disabled by default."""
+    """Six independent optional integrations, all disabled by default."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     host: NativeHostConfig = NativeHostConfig()
@@ -46,4 +47,5 @@ class NativeToolsConfig(BaseModel):
     dnsx: NativeToolSettings = NativeToolSettings()
     httpx: NativeToolSettings = NativeToolSettings()
     katana: NativeToolSettings = NativeToolSettings()
+    gau: NativeToolSettings = NativeToolSettings()
     wafw00f: NativeToolSettings = NativeToolSettings()

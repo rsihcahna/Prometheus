@@ -55,7 +55,7 @@ def register_native_commands(app: typer.Typer, console) -> None:
     def install(tool: str = typer.Argument(...), prompt: bool = typer.Option(True, "--prompt/--no-prompt")):
         """Ask the operator to install a missing system tool; never run a package manager."""
         if tool not in CONTRACTS:
-            raise typer.BadParameter("Choose subfinder, dnsx, httpx, katana or wafw00f")
+            raise typer.BadParameter("Choose subfinder, dnsx, httpx, katana, gau or wafw00f")
         hint = installation_hint(tool)
         console.print(hint.message, markup=False)
         console.print(hint.source, markup=False)
@@ -74,7 +74,7 @@ def register_native_commands(app: typer.Typer, console) -> None:
     ):
         """Inspect provenance; --probe launches version/help only after a SHA-256 pin matches."""
         if tool not in CONTRACTS:
-            raise typer.BadParameter("Choose subfinder, dnsx, httpx, katana or wafw00f")
+            raise typer.BadParameter("Choose subfinder, dnsx, httpx, katana, gau or wafw00f")
         try:
             cfg = load_app_config(config) if config else load_app_config()
             result = inspect_tool(tool, getattr(cfg.native_tools, tool), probe=probe)

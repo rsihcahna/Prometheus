@@ -145,3 +145,41 @@ def test_planning_projection_omits_repeated_audit_metadata_preserves_facts_and_c
     assert terminal["inventory_counts"]["observations"] == 16
     assert terminal["observations"][-1]["execution_status"] == "failed"
     assert terminal["observations"][-1]["evidence_ids"] == ["evidence:owned"]
+
+
+def test_context_budget_trim_keeps_target_intelligence():
+    from types import SimpleNamespace
+
+    from prometheus.engagement_ops.loop import _bounded_planning_context
+
+    view = SimpleNamespace(
+        status="active",
+        state_hash="state",
+        assets=[],
+        endpoints=[
+            {
+                "id": "endpoint-fixture",
+                "url": "https://app.example.test/",
+                "parameters": [],
+                "note": "x" * 70_000,
+            }
+        ],
+        observations=[],
+        findings=[],
+        actions=[],
+        cycles=[],
+    )
+    choices = [_choice(), _choice()]
+    dossier = {"note": "recorded target intelligence"}
+    context = _bounded_planning_context(
+        view,
+        choices,
+        [],
+        knowledge=(),
+        pii_patterns=(),
+        dossier_ctx=dossier,
+        bounds={"request_budget_remaining": 10},
+    )
+    assert len(choices) == 1
+    assert context["target_intelligence"] == dossier
+    assert context["remaining_limits"] == {"request_budget_remaining": 10}

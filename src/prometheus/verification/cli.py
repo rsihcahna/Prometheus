@@ -58,12 +58,61 @@ def register_verification_commands(app: typer.Typer, console) -> None:
         if json_output:
             console.print(json.dumps(rows, indent=2), markup=False, soft_wrap=True, highlight=False)
             return
-        for row in rows:
-            state = "enabled" if row["enabled"] else "disabled"
+        for contract in sorted(CONTRACTS.values(), key=lambda item: item.skill_id):
+            state = "enabled" if contract.skill_id in enabled else "disabled"
+            needed = ", ".join(contract.required) or "-"
             console.print(
-                f"{row['skill_id']:26} {row['validator_id']:32} {state:8} needs: {', '.join(row['required']) or '-'}",
+                f"{contract.skill_id:26} {contract.validator_id:32} {state:8} needs: {needed}",
                 markup=False,
             )
+
+    @verify.command("false-positives")
+    def false_positives(
+        json_output: bool = typer.Option(False, "--json"),
+    ):
+        """Measure over-reporting against a benign-response corpus; no network access."""
+        from prometheus.verification.false_positives import run_false_positive_suite
+
+        report = run_false_positive_suite()
+        if json_output:
+            console.print(json.dumps(report.as_dict(), indent=2), markup=False, soft_wrap=True, highlight=False)
+        else:
+            console.print(
+                f"benign cases: {report.total} | cleared: {len(report.cleared)} | "
+                f"abstained: {len(report.abstained)} | over-reported: {len(report.over_reported)}",
+                markup=False,
+            )
+            for item in report.over_reported:
+                console.print(f"  OVER-REPORT {item.case_id}: {item.rationale}", markup=False)
+            for message in report.errors:
+                console.print(f"  ERROR {message}", markup=False)
+        if not report.passed:
+            raise typer.Exit(1)
+
+    @verify.command("positives")
+    def positives(
+        json_output: bool = typer.Option(False, "--json"),
+    ):
+        """Measure observation-level recall against a flawed-response corpus; no network access."""
+        from prometheus.verification.positives import run_positive_suite
+
+        report = run_positive_suite()
+        if json_output:
+            console.print(json.dumps(report.as_dict(), indent=2), markup=False, soft_wrap=True, highlight=False)
+        else:
+            console.print(
+                f"flawed cases: {report.total} | detected: {len(report.detected)} | "
+                f"missed: {len(report.missed)} | abstained: {len(report.abstained)} | recall: {report.recall:.3f}",
+                markup=False,
+            )
+            for item in report.missed:
+                console.print(f"  MISSED {item.case_id}: {item.rationale}", markup=False)
+            for item in report.abstained:
+                console.print(f"  ABSTAINED {item.case_id}: {item.rationale}", markup=False)
+            for message in report.errors:
+                console.print(f"  ERROR {message}", markup=False)
+        if not report.passed:
+            raise typer.Exit(1)
 
     @verify.command("run")
     def run(

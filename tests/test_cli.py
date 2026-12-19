@@ -47,6 +47,7 @@ def test_recon_run_reports_network_failure_without_traceback(monkeypatch) -> Non
         [
             "recon",
             "run",
+            "--legacy-setup",
             "--program",
             "config/programs/example-program.yaml",
             "--run-id",
@@ -59,6 +60,43 @@ def test_recon_run_reports_network_failure_without_traceback(monkeypatch) -> Non
     assert result.exit_code == 2
     assert "network connection error" in result.output.lower()
     assert "Traceback" not in result.output
+
+
+def test_recon_audit_failure_is_a_concise_stop_without_dumping_locals(monkeypatch):
+    from typer.testing import CliRunner
+
+    from prometheus.network import AuditLoggingUnavailable
+
+    class FakeDatabase:
+        def close(self):
+            pass
+
+    class FailingCrawler:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def crawl(self, *args, **kwargs):
+            raise AuditLoggingUnavailable("private callback details must not be printed")
+
+    monkeypatch.setattr(cli, "Database", FakeDatabase)
+    monkeypatch.setattr(cli, "ReconCrawler", FailingCrawler)
+    result = CliRunner().invoke(
+        cli.app,
+        [
+            "recon",
+            "run",
+            "--legacy-setup",
+            "--program",
+            "config/programs/example-program.yaml",
+            "--run-id",
+            "synthetic-run",
+            "--target",
+            "https://app.example.test/",
+        ],
+    )
+    assert result.exit_code == 2
+    assert "request audit logging failed" in " ".join(result.output.split())
+    assert "private callback details" not in result.output and "Traceback" not in result.output
 
 
 def test_remote_ollama_source_transfer_requires_confirmation(monkeypatch) -> None:
@@ -102,14 +140,18 @@ def test_module_help_runs() -> None:
     assert "Local-first, operator-controlled bug bounty" in result.stdout
 
 
-def test_mcp_cli_exposes_non_connecting_status() -> None:
+def test_mcp_cli_exposes_non_connecting_status(monkeypatch) -> None:
     from typer.testing import CliRunner
 
+    def no_connection(*args, **kwargs):
+        raise AssertionError("Status must not construct a server connector")
+
+    monkeypatch.setattr(cli, "OfficialMCPConnector", no_connection)
     result = CliRunner().invoke(cli.app, ["mcp", "status", "--config", "config/mcp.yaml"])
     assert result.exit_code == 0
     assert "Official MCP Python SDK" in result.output
-    assert "caido_mcp: disabled" in result.output
-    assert "hexstrike_mcp: disabled" in result.output
+    assert "caido_mcp: enabled in local config" in result.output
+    assert "hexstrike_mcp: enabled in local config" in result.output
     assert "does not perform a server health check" in result.output
 
 

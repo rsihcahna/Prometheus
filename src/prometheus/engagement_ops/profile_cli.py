@@ -20,15 +20,11 @@ from prometheus.engagement import (
     migrate_legacy_profiles,
     set_active,
 )
-from prometheus.program_setup import build_passive_program, parse_authorized_checks
+from prometheus.program_setup import build_passive_program
 
 
 def _paths(value: str | None) -> tuple[str, ...]:
     return tuple(part.strip() for part in (value or "").split(",") if part.strip())
-
-
-def _checks(value: str | None) -> tuple[str, ...]:
-    return parse_authorized_checks(value or "")
 
 
 def _display(console, engagement) -> None:
@@ -82,11 +78,6 @@ def register_engagement_profile_commands(app: typer.Typer, console) -> None:
         rules_summary: str | None = typer.Option(None, "--rules-summary"),
         operator: str | None = typer.Option(None, "--operator"),
         excluded_paths: str | None = typer.Option(None, "--excluded-paths"),
-        authorized_check: str | None = typer.Option(
-            None,
-            "--authorized-check",
-            help="active, passive, or a comma list of security_headers, inert_marker_xss, sqli.",
-        ),
         valid_days: int = typer.Option(30, "--valid-days", help="Confirmation lifetime; 0 means no expiry."),
         max_requests: int | None = typer.Option(None, "--max-requests"),
         depth: int | None = typer.Option(None, "--depth"),
@@ -102,7 +93,6 @@ def register_engagement_profile_commands(app: typer.Typer, console) -> None:
                 program = build_lab_program(
                     target,
                     operator=reviewer,
-                    authorized_checks=_checks(authorized_check),
                     maximum_requests=max_requests or 2_000,
                     maximum_crawl_depth=depth if depth is not None else 5,
                     requests_per_second=rate if rate is not None else 2.0,
@@ -118,7 +108,6 @@ def register_engagement_profile_commands(app: typer.Typer, console) -> None:
                     operator=reviewer,
                     all_paths=True,
                     excluded_paths=_paths(excluded_paths),
-                    authorized_checks=_checks(authorized_check),
                 )
                 if max_requests or depth is not None or rate is not None:
                     program = program.model_copy(
@@ -196,19 +185,12 @@ def register_engagement_profile_commands(app: typer.Typer, console) -> None:
         depth: int | None = typer.Option(None, "--depth"),
         rate: float | None = typer.Option(None, "--rate"),
         excluded_paths: str | None = typer.Option(None, "--excluded-paths"),
-        authorized_check: str | None = typer.Option(None, "--authorized-check"),
         yes: bool = typer.Option(False, "--yes", help="Accept the fresh confirmation without prompting."),
     ) -> None:
         """Change scope or policy, archive the old version and re-confirm."""
-        if (
-            max_requests is None
-            and depth is None
-            and rate is None
-            and excluded_paths is None
-            and authorized_check is None
-        ):
+        if max_requests is None and depth is None and rate is None and excluded_paths is None:
             console.print(
-                "Nothing to edit: pass --max-requests, --depth, --rate, --excluded-paths or --authorized-check.",
+                "Nothing to edit: pass --max-requests, --depth, --rate or --excluded-paths.",
                 markup=False,
             )
             raise typer.Exit(code=2)
@@ -225,7 +207,6 @@ def register_engagement_profile_commands(app: typer.Typer, console) -> None:
                 maximum_crawl_depth=depth,
                 requests_per_second=rate,
                 excluded_paths=_paths(excluded_paths) if excluded_paths is not None else None,
-                authorized_checks=_checks(authorized_check) if authorized_check is not None else None,
             )
             _display(console, engagement)
             if not yes and not typer.confirm("Confirm the new scope and policy hashes?", default=False):

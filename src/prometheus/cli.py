@@ -62,7 +62,8 @@ from prometheus.autonomous import AutonomousRunner
 from prometheus.benchmark_v2.cli import register_benchmark_v2
 from prometheus.caido import import_har
 from prometheus.caido_replay_cli import register_caido_replay_command
-from prometheus.cli_help import configure_help, render_guide
+from prometheus.cli_help import HelpAwareGroup, configure_help, render_guide
+from prometheus.command_install import install_command_option, register_completion_commands
 from prometheus.config import load_app_config, load_program_config
 from prometheus.crawler import ReconCrawler
 from prometheus.database import Database, _preserve_existing_database
@@ -138,7 +139,9 @@ from prometheus.recon_cli import (
     register_recon_commands,
     results,
 )
+from prometheus.result_workspace import install_auto_workspaces
 from prometheus.run_overview import load_run_overview
+from prometheus.scan_jobs import register_scan_commands
 from prometheus.skill_ops.cli import register_skill_review_commands
 from prometheus.translation import GoogleCloudTranslationProvider
 from prometheus.translation_evaluation import (
@@ -148,13 +151,16 @@ from prometheus.translation_evaluation import (
 from prometheus.verification.cli import register_verification_commands
 
 app = typer.Typer(
+    cls=HelpAwareGroup,
     name="prometheus",
     help=(
         "Prometheus: Local-first, operator-controlled bug bounty research assistant. "
         "Copyright (c) 2026 Sanindhya Shankaram; AGPL-3.0-only; no warranty. "
-        "Run `prometheus help` for guided examples or `prometheus license` for notices."
+        "Run `prometheus help all` for examples or `prometheus license` for notices."
     ),
     no_args_is_help=True,
+    add_completion=False,
+    pretty_exceptions_show_locals=False,
 )
 program_app = typer.Typer(help="Validate and inspect program authorization profiles.")
 assessment_app = typer.Typer(help="Create and control assessments with frozen scope and policy.")
@@ -200,17 +206,30 @@ register_native_commands(app, console)
 register_verification_commands(app, console)
 
 register_benchmark_v2(app, console)
+register_completion_commands(app)
 register_mcp_caido_commands(mcp_app, caido_app)
 register_knowledge_commands(knowledge_app)
 register_knowledge_eval_commands(knowledge_app)
 register_assessment_commands(program_app, assessment_app)
 register_recon_commands(app, recon_app, provider_app, models_app, analysis_app)
+register_scan_commands(app)
 register_action_report_commands(action_app, workflow_app, report_app)
 
 
 @app.callback(invoke_without_command=True)
-def main(ctx: typer.Context) -> None:
+def main(
+    ctx: typer.Context,
+    install_command: bool = typer.Option(
+        False,
+        "--install-command",
+        callback=install_command_option,
+        is_eager=True,
+        help="Install a persistent user-level prometheus command and PATH entry from this checkout.",
+    ),
+) -> None:
     """Show available commands for the reconnaissance assistant."""
+    if ctx.invoked_subcommand in {"help", "completion"} or ctx.meta.get("prometheus_help_requested"):
+        return
     if os.environ.get("PROMETHEUS_HOME"):
         from prometheus.platform_runtime import application_root
 
@@ -275,10 +294,11 @@ def license_information() -> None:
 
 @app.command("help")
 def guided_help(
+    ctx: typer.Context,
     path: list[str] = typer.Argument(None, help="Optional group and command, or 'all' or 'training'."),
 ) -> None:
     """Find a command, its required options, and a practical example."""
-    if not render_guide(app, path or (), console):
+    if not render_guide(app, path or (), console, context=ctx):
         raise typer.Exit(code=2)
 
 
@@ -360,7 +380,9 @@ def _evidence_location(row) -> str:
 
 configure_help(app)
 
+install_auto_workspaces(app)
+
 
 def run() -> None:
     """Entry point used by the installed console script."""
-    app()
+    app(prog_name="prometheus")

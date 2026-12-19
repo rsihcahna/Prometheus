@@ -8,7 +8,7 @@ import re
 import httpx
 import pytest
 
-from prometheus.analysis import AnalysisEngine, AnalysisFailed
+from prometheus.analysis import AnalysisEngine, AnalysisError, AnalysisFailed
 from prometheus.config import AppConfig, RedactionConfig, load_app_config, load_program_config
 from prometheus.database import Database
 from prometheus.knowledge_base.models import KnowledgeCitation
@@ -147,6 +147,296 @@ def _source(run_id: str, scope_hash: str, text: str, artifact_id: str = "artifac
     )
 
 
+def _page_source(run_id: str, scope_hash: str, text: str, *, artifact_id: str = "artifact-page") -> ArtifactRecord:
+    return ArtifactRecord(
+        artifact_id=artifact_id,
+        run_id=run_id,
+        scope_hash=scope_hash,
+        content_hash=hashlib.sha256(text.encode()).hexdigest(),
+        original_url="https://app.example.test/login",
+        normalized_url="https://app.example.test/login",
+        media_type="text/html",
+        size_bytes=len(text.encode()),
+        storage_path="example/run/raw/login.raw",
+    )
+
+
+@pytest.fixture
+def resumable_analysis(tmp_path, request):
+    """Real persistence with a mock local model; no target requests."""
+    app = load_app_config()
+    database = Database(tmp_path / "resume.sqlite3")
+    snapshot = create_run_snapshot(load_program_config("config/programs/example-program.yaml"))
+    run = database.create_run(snapshot)
+    text = getattr(request, "param", "".join(f"fetch('/api/profile?user_id={i}');\n" for i in range(40)))
+    source = _source(run, snapshot.scope_hash, text)
+    artifact, _ = database.save_artifact(
+        run_id=run,
+        scope_hash=snapshot.scope_hash,
+        request_id=None,
+        content_hash=source.content_hash,
+        storage_path=source.storage_path,
+        media_type=source.media_type,
+        size_bytes=source.size_bytes,
+        source_url=source.original_url,
+        normalized_url=source.normalized_url,
+        parent_artifact_id=None,
+        discovery_method="test_fixture",
+        depth=0,
+    )
+    source = source.model_copy(update={"artifact_id": artifact})
+    state = {"chats": 0, "fail_at": None, "invalid_at": None, "candidate": False}
+
+    def handler(request):
+        if request.url.path == "/api/version":
+            return httpx.Response(200, json={"version": "fixture"})
+        payload = json.loads(request.content)
+        state["chats"] += 1
+        if state["chats"] == state["fail_at"]:
+            raise httpx.ReadTimeout("fixture interruption", request=request)
+        prompt = payload["messages"][-1]["content"]
+        content = (
+            "not json"
+            if state["chats"] == state["invalid_at"]
+            else _response_for_prompt(prompt, candidate=state["candidate"])
+        )
+        return httpx.Response(
+            200,
+            json={
+                "model": payload["model"],
+                "message": {"role": "assistant", "content": content},
+            },
+        )
+
+    client = OllamaClient(app.ollama, _test_transport=httpx.MockTransport(handler))
+    state["handler"] = handler
+    try:
+        yield app, database, source, text.encode(), client, state
+    finally:
+        client.close()
+        database.close()
+
+
+def test_reusing_matching_saved_analysis_makes_no_new_model_calls_or_rows(resumable_analysis):
+    app, database, source, body, client, state = resumable_analysis
+    engine = AnalysisEngine(app, client, database=database)
+    first = engine.analyze_source(source, body, skill_id="idor", allow_fallback=False)
+    calls = state["chats"]
+    second = engine.analyze_source(source, body, skill_id="idor", allow_fallback=False, reuse_completed=True)
+    assert second.status == "reused"
+    assert second.records == first.records
+    assert len(second.reused_analysis_ids) == len(first.records)
+    assert state["chats"] == calls
+    with database.transaction() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM analysis_results").fetchone()[0] == len(first.records)
+
+
+def test_prompt_version_is_part_of_the_saved_artifact_cache_key(resumable_analysis, monkeypatch):
+    import prometheus.analysis as module
+
+    app, database, source, body, client, state = resumable_analysis
+    engine = AnalysisEngine(app, client, database=database)
+    engine.analyze_source(source, body, skill_id="idor", allow_fallback=False, reuse_completed=True)
+    before = state["chats"]
+    monkeypatch.setattr(module, "PROMPT_VERSION", module.PROMPT_VERSION + "-cache-fixture")
+    changed = engine.analyze_source(source, body, skill_id="idor", allow_fallback=False, reuse_completed=True)
+    assert not changed.reused_analysis_ids and state["chats"] > before
+    current = state["chats"]
+    reused = engine.analyze_source(source, body, skill_id="idor", allow_fallback=False, reuse_completed=True)
+    assert reused.reused_analysis_ids and state["chats"] == current
+    with pytest.raises(AnalysisError, match="content hash"):
+        engine.analyze_source(source, b"changed", reuse_completed=True)
+
+
+def test_interrupted_analysis_reuses_completed_jobs_and_retries_missing_jobs(resumable_analysis):
+    app, database, source, body, client, state = resumable_analysis
+    data = app.model_dump()
+    data["analysis"].update(chunk_max_tokens=32, chunk_overlap_tokens=0)
+    engine = AnalysisEngine(AppConfig.model_validate(data), client, database=database)
+    state["fail_at"] = 2
+    with pytest.raises(AnalysisFailed):
+        engine.analyze_source(source, body, skill_id="idor", allow_fallback=False)
+    state["fail_at"] = None
+    result = engine.analyze_source(source, body, skill_id="idor", allow_fallback=False, reuse_completed=True)
+    assert len(result.records) > 1
+    assert len(result.reused_analysis_ids) == 1
+    assert state["chats"] == len(result.records) + 1
+    with database.transaction() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM analysis_results").fetchone()[0] == len(result.records)
+
+
+def test_changed_model_options_and_explicit_reanalysis_do_not_reuse_old_results(resumable_analysis):
+    app, database, source, body, client, state = resumable_analysis
+    first = AnalysisEngine(app, client, database=database).analyze_source(source, body, skill_id="idor")
+    data = app.model_dump()
+    data["analysis"]["temperature"] += 0.1
+    engine = AnalysisEngine(AppConfig.model_validate(data), client, database=database)
+    second = engine.analyze_source(source, body, skill_id="idor", reuse_completed=True)
+    assert not second.reused_analysis_ids
+    assert second.records[0].analysis_id != first.records[0].analysis_id
+    third = engine.analyze_source(source, body, skill_id="idor", reuse_completed=False)
+    assert not third.reused_analysis_ids
+    assert state["chats"] == len(first.records) + len(second.records) + len(third.records)
+
+
+def test_candidate_without_its_finding_is_not_treated_as_completed(resumable_analysis):
+    app, database, source, body, client, state = resumable_analysis
+    state["candidate"] = True
+    engine = AnalysisEngine(app, client, database=database)
+    engine.analyze_source(source, body, skill_id="idor")
+    with database.transaction() as connection:
+        connection.execute("DELETE FROM findings")
+    result = engine.analyze_source(source, body, skill_id="idor", reuse_completed=True)
+    assert not result.reused_analysis_ids
+
+
+def test_analyze_cli_reuses_saved_jobs_and_force_reanalysis_is_explicit(resumable_analysis, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from typer.testing import CliRunner
+
+    from prometheus import cli
+    from prometheus.storage import ArtifactStore
+
+    app_config, database, source, body, _client, state = resumable_analysis
+    with database.transaction() as connection:
+        program = connection.execute("SELECT program_id FROM runs WHERE run_id=?", (source.run_id,)).fetchone()[0]
+    root = tmp_path / "artifacts"
+    storage_path, _digest = ArtifactStore(root, program, source.run_id).save_raw(body, source.media_type)
+    with database.transaction() as connection:
+        connection.execute(
+            "UPDATE artifacts SET storage_path=? WHERE artifact_id=?", (storage_path, source.artifact_id)
+        )
+    monkeypatch.setattr(cli, "load_app_config", lambda: app_config)
+    monkeypatch.setattr(
+        cli, "OllamaClient", lambda config: OllamaClient(config, _test_transport=httpx.MockTransport(state["handler"]))
+    )
+    monkeypatch.setattr(cli, "_knowledge_service", lambda *args: SimpleNamespace(list_sources=lambda: ()))
+    command = ["analyze", "--foreground", "--run", source.run_id, "--database", database.path, "--data-root", str(root)]
+    runner = CliRunner()
+    first = runner.invoke(cli.app, command)
+    assert first.exit_code == 0, first.output
+    calls = state["chats"]
+    assert calls > 0
+    second = runner.invoke(cli.app, command)
+    assert second.exit_code == 0, second.output
+    assert "1 reused" in second.output
+    assert state["chats"] == calls
+    with database.transaction() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM analysis_results").fetchone()[0] == calls
+    third = runner.invoke(cli.app, command + ["--reanalyze"])
+    assert third.exit_code == 0, third.output
+    assert state["chats"] == 2 * calls
+
+
+@pytest.mark.parametrize("resumable_analysis", ["console.log('welcome');"], indirect=True)
+def test_deterministic_skips_do_not_append_duplicate_records(resumable_analysis):
+    app_config, database, source, body, client, state = resumable_analysis
+    engine = AnalysisEngine(app_config, client, database=database)
+    for _ in range(2):
+        assert engine.analyze_source(source, body, reuse_completed=True).status == "skipped"
+    assert state["chats"] == 0
+    with database.transaction() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM analysis_results").fetchone()[0] == 1
+
+
+def test_changed_retrieved_knowledge_invalidates_reuse(resumable_analysis):
+    app_config, database, source, body, client, state = resumable_analysis
+    reference = {"excerpt": "Check ownership.", "hash": "b" * 64}
+
+    def retrieve(_query):
+        return (
+            KnowledgeCitation(
+                chunk_id="c" * 64,
+                source_id="fixture-reference",
+                source_name="reference.txt",
+                source_path="fixture/reference.txt",
+                source_hash=reference["hash"],
+                domain="web_application_security",
+                attribution="Owned fixture",
+                license_note="Synthetic local test",
+                start_offset=0,
+                end_offset=40,
+                offset_basis="source_text_characters",
+                excerpt=reference["excerpt"],
+                score=1.0,
+            ),
+        )
+
+    engine = AnalysisEngine(app_config, client, database=database, knowledge_retriever=retrieve)
+    engine.analyze_source(source, body, skill_id="idor")
+    calls = state["chats"]
+    assert engine.analyze_source(source, body, skill_id="idor", reuse_completed=True).status == "reused"
+    assert state["chats"] == calls
+    reference.update(excerpt="Compare authorized identity contexts.", hash="d" * 64)
+    result = engine.analyze_source(source, body, skill_id="idor", reuse_completed=True)
+    assert result.status == "analyzed" and not result.reused_analysis_ids
+    assert state["chats"] > calls
+
+
+def test_validated_repair_response_is_reusable_without_repeating_the_failure(resumable_analysis):
+    app_config, database, source, body, client, state = resumable_analysis
+    state["invalid_at"] = 1
+    engine = AnalysisEngine(app_config, client, database=database)
+    engine.analyze_source(source, body, skill_id="idor", allow_fallback=False)
+    calls = state["chats"]
+    assert calls >= 2
+    result = engine.analyze_source(source, body, skill_id="idor", allow_fallback=False, reuse_completed=True)
+    assert result.status == "reused"
+    assert state["chats"] == calls
+
+
+@pytest.mark.parametrize("media_type", ["text/html", "application/javascript"])
+def test_automatic_analysis_processes_only_top_three_skills_without_dispatching_checks(monkeypatch, media_type):
+    from prometheus.skills import SkillLoader
+    from prometheus.target_skills import profile_target, select_target_skills
+    from prometheus.verification.engine import VerificationEngine
+
+    text = (
+        "subprocess.run(arguments); ObjectInputStream; MongoServerError; XPathException; "
+        'response.setHeader(name, value); {"audit_logging": false}'
+    )
+    source = _page_source("automatic-analysis", "a" * 64, text).model_copy(update={"media_type": media_type})
+    profile = profile_target(source.normalized_url, media_type, text)
+    skills = SkillLoader("skills").load_all()
+    considered = select_target_skills(profile, skills, maximum=48)
+    expected = select_target_skills(profile, skills)
+    assert len(considered) > 3
+    assert expected == considered[:3]
+    prompts = []
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Analyzing saved evidence must not dispatch an active verification")
+
+    monkeypatch.setattr(VerificationEngine, "run", forbidden)
+
+    def handler(request):
+        if request.url.path == "/api/version":
+            return httpx.Response(200, json={"version": "fixture"})
+        if request.url.path == "/api/ps":
+            return httpx.Response(200, json={"models": []})
+        if request.url.path == "/api/generate":
+            return httpx.Response(200, json={"done": True})
+        payload = json.loads(request.content)
+        prompt = payload["messages"][-1]["content"]
+        prompts.append(prompt)
+        return httpx.Response(
+            200,
+            json={
+                "model": payload["model"],
+                "message": {"role": "assistant", "content": _response_for_prompt(prompt, candidate=False)},
+            },
+        )
+
+    config = load_app_config()
+    with OllamaClient(config.ollama, _test_transport=httpx.MockTransport(handler)) as client:
+        execution = AnalysisEngine(config, client).analyze_source(source, text.encode())
+    assert execution.status == "analyzed"
+    assert {record.skill_id for record in execution.records} == {row.skill_id for row in expected}
+    assert len(prompts) == len(execution.records) == len(expected)
+    assert all(record.status == "no_candidate" for record in execution.records)
+
+
 def test_analysis_redacts_prompt_validates_citations_and_persists_calls(tmp_path) -> None:
     base_config = load_app_config()
     app = AppConfig.model_validate(
@@ -213,7 +503,9 @@ def test_analysis_redacts_prompt_validates_citations_and_persists_calls(tmp_path
     ollama = OllamaClient(app.ollama, _test_transport=httpx.MockTransport(handler))
     try:
         engine = AnalysisEngine(app, ollama, database=database)
-        result = engine.analyze_source(source, source_text.encode())
+        # Keep this repair/citation test scoped to one expert override; automatic
+        # catalog scheduling is exercised separately for HTML and JavaScript.
+        result = engine.analyze_source(source, source_text.encode(), skill_id="idor")
         assert result.status == "analyzed"
         assert len(result.records) == 1
         record = result.records[0]
@@ -295,6 +587,74 @@ def test_explicit_manual_skill_analyzes_source_without_generic_signal() -> None:
         assert len(result.records) == 1
         assert result.records[0].skill_id == "sql-injection"
         assert "Selected skill: sql-injection" in seen[0]
+    finally:
+        ollama.close()
+
+
+def test_saved_html_page_selects_skillfiles_without_an_upfront_choice() -> None:
+    app = load_app_config()
+    html = (
+        '<html><body><form method="post" action="/login">'
+        '<input name="username"><input type="password" name="password">'
+        '<input type="hidden" name="csrf_token" value="x"></form>'
+        '<script>document.cookie; fetch("/api/profile?user_id=7");</script></body></html>'
+    )
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/version":
+            return httpx.Response(200, json={"version": "test"})
+        payload = json.loads(request.content)
+        seen.append(payload["messages"][-1]["content"])
+        return httpx.Response(
+            200,
+            json={
+                "model": payload["model"],
+                "message": {"role": "assistant", "content": _response_for_prompt(seen[-1], candidate=False)},
+            },
+        )
+
+    source = _page_source("test-run", "0" * 64, html)
+    ollama = OllamaClient(app.ollama, _test_transport=httpx.MockTransport(handler))
+    try:
+        result = AnalysisEngine(app, ollama).analyze_source(source, html.encode())
+        assert result.status == "analyzed"
+        assert result.auto_selected_skills
+        # The password field is the specific fact on this login page, so the
+        # credential classes take the bounded slots ahead of generic xss
+        # metadata guidance.
+        assert "sql-injection" in result.auto_selected_skills
+        assert "csrf" in result.auto_selected_skills
+        assert len(result.auto_selected_skills) == 3
+        assert {record.skill_id for record in result.records} == set(result.auto_selected_skills)
+        assert all("Selected skill:" in prompt for prompt in seen)
+    finally:
+        ollama.close()
+
+
+def test_explicit_skill_overrides_target_based_selection() -> None:
+    app = load_app_config()
+    html = '<form method="post"><input name="q"><input type="hidden" name="csrf_token"></form>'
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/version":
+            return httpx.Response(200, json={"version": "test"})
+        payload = json.loads(request.content)
+        prompt = payload["messages"][-1]["content"]
+        return httpx.Response(
+            200,
+            json={
+                "model": payload["model"],
+                "message": {"role": "assistant", "content": _response_for_prompt(prompt, candidate=False)},
+            },
+        )
+
+    source = _page_source("test-run", "0" * 64, html)
+    ollama = OllamaClient(app.ollama, _test_transport=httpx.MockTransport(handler))
+    try:
+        result = AnalysisEngine(app, ollama).analyze_source(source, html.encode(), skill_id="sql-injection")
+        assert result.auto_selected_skills == ()
+        assert {record.skill_id for record in result.records} == {"sql-injection"}
     finally:
         ollama.close()
 

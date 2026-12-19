@@ -237,6 +237,7 @@ def test_unconfigured_launcher_reports_installation_and_configuration_guidance(m
     assert "operator-installed" in message
     assert not seen
 
+
 def test_tools_script_argument_is_resolved_and_other_arguments_are_preserved(monkeypatch, tmp_path):
     monkeypatch.setenv("PROMETHEUS_HOME", str(tmp_path))
     monkeypatch.setenv("PROMETHEUS_CAIDO_MCP_COMMAND", sys.executable)

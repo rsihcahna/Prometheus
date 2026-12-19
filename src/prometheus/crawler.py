@@ -55,6 +55,10 @@ class _QueuedURL:
     discovery_method: str
 
 
+class _CollectionAllocationReached(RequestBudgetExceeded):
+    """Collection's sub-budget is complete; the frozen run budget is unchanged."""
+
+
 class ReconCrawler:
     """Collect bounded in-scope pages through the shared scope-aware client."""
 
@@ -71,12 +75,23 @@ class ReconCrawler:
         beautify_javascript: bool = True,
         cache_ttl_seconds: int = 3600,
         maximum_queued_urls: int = 1000,
+        on_request=None,
+        should_stop=None,
+        maximum_collection_requests: int | None = None,
     ) -> None:
         self.snapshot = snapshot
         self.database = database
         self.data_root = Path(data_root).resolve()
         self.resolver = resolver
         self._test_transport = _test_transport
+        self.on_request = on_request
+        self.should_stop = should_stop
+        if maximum_collection_requests is not None and (
+            type(maximum_collection_requests) is not int
+            or not 1 <= maximum_collection_requests <= snapshot.program.limits.maximum_requests
+        ):
+            raise ValueError("Collection allocation must be within the frozen request budget")
+        self.maximum_collection_requests = maximum_collection_requests
         self.settings = CrawlConfig(
             include_css=False if include_css is None else include_css,
             include_source_maps=include_source_maps,
@@ -105,7 +120,7 @@ class ReconCrawler:
             raise ScopeViolation("program profile does not permit passive_collection")
         start = self.snapshot.check_url(start_url)
         owns_run = run_id is None
-        if owns_run:
+        if run_id is None:
             if not operator_identity_label or confirmed_scope_hash is None or confirmed_policy_hash is None:
                 raise ValueError("new crawls require operator identity and exact scope/policy confirmation")
             run_id = self.database.create_run(self.snapshot, status="created")
@@ -141,8 +156,23 @@ class ReconCrawler:
             action_class="passive_collection",
         )
 
+        collection_requests = 0
+
         def observer(event: RequestEvent) -> None:
+            nonlocal collection_requests
+            if (
+                event.stage == "started"
+                and self.maximum_collection_requests is not None
+                and collection_requests >= self.maximum_collection_requests
+            ):
+                raise _CollectionAllocationReached(
+                    "Collection allocation reached; remaining run budget reserved for validation"
+                )
             request_observer(event)
+            if event.stage == "started":
+                collection_requests += 1
+            if self.on_request is not None:
+                self.on_request(event)
             if event.stage == "completed":
                 last_completed_request_id[0] = event.request_id
 
@@ -157,6 +187,8 @@ class ReconCrawler:
             ),
         )
         try:
+            if self.should_stop is not None and self.should_stop():
+                raise ClientStopped("operator requested stop before collection")
             robots_by_origin = {
                 self._origin_key(start.url): self._read_robots(
                     start.url, run_id, client, store, counters, last_completed_request_id
@@ -165,6 +197,16 @@ class ReconCrawler:
             queue: deque[_QueuedURL] = deque([_QueuedURL(start.url, None, None, 0, "start")])
             queued = {start.url}
             while queue:
+                if self.should_stop is not None and self.should_stop():
+                    stop_reason = "operator requested stop"
+                    status = "stopped"
+                    break
+                if (
+                    self.maximum_collection_requests is not None
+                    and collection_requests >= self.maximum_collection_requests
+                ):
+                    stop_reason = "Collection allocation reached; remaining run budget reserved for validation"
+                    break
                 item = queue.popleft()
                 try:
                     normalized = self.snapshot.check_url(item.url)
@@ -254,6 +296,9 @@ class ReconCrawler:
                             "accept": "text/html,application/xhtml+xml,application/javascript,text/javascript,text/plain,application/json,text/css"
                         },
                     )
+                except _CollectionAllocationReached as exc:
+                    stop_reason = str(exc)
+                    break
                 except (RequestBudgetExceeded, RateLimitSignal, ServiceUnstable, ClientStopped) as exc:
                     stop_reason = str(exc)
                     status = "stopped"
@@ -382,7 +427,7 @@ class ReconCrawler:
         return CrawlSummary(
             run_id=run_id,
             status=status,
-            requested_urls=client.requests_made,
+            requested_urls=collection_requests,
             fetched_urls=counters["fetched"],
             skipped_urls=counters["skipped"],
             artifacts_saved=counters["artifacts"],
